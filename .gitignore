@@ -1,0 +1,39 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Virtual environments & build artifacts
+.env
+.venv/
+venv/
+ENV/
+build/
+dist/
+*.egg-info/
+
+# Datasets, audio files, checkpoints, and large logs
+*.wav
+*.flac
+*.mp3
+*.pt
+*.pth
+*.ckpt
+*.onnx
+*.h5
+data/
+datasets/
+checkpoints/
+outputs/
+logs/
+wandb/
+
+# Jupyter & Kaggle / Colab artifacts
+.ipynb_checkpoints/
+*.ipynb
+
+# Editors & OS files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
