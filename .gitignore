@@ -22,8 +22,11 @@ dist/
 *.onnx
 *.h5
 data/
+!data/
+data/*
 !data/manifests/
 !data/manifests/*.txt
+data_16k/
 datasets/
 checkpoints/
 outputs/

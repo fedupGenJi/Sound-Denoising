@@ -11,7 +11,7 @@ Real-world recordings frequently suffer from ambient noise, chatter, traffic, an
 This project uses the **VoiceBank-DEMAND** dataset via Kaggle:
 [VoiceBank-DEMAND on Kaggle](https://www.kaggle.com/datasets/jiangwq666/voicebank-demand)
 
-Verification checks on the local splits produced the following results:
+Audio files are resampled to **16 kHz** for training and evaluation (`data_16k/`, kept out of version control). Integrity and round-trip checks on the dataset splits produced the following results:
 
 | Split | Utterances Checked | Missing Files | SR / Length Mismatches | Bad Signals | STFT/CRM/iSTFT Smoke Test MSE |
 | :--- | :---: | :---: | :---: | :---: | :---: |
@@ -38,8 +38,9 @@ Verification checks on the local splits produced the following results:
 
 ## Repository Structure
 
-* `scripts/` — Helper utilities and verification scripts for working with the project workspace.
-* `data/manifests/` — Saved utterance split lists (`train_ids.txt` and `test_ids.txt`).
+* `src/` — PyTorch dataset, model, and training/evaluation modules.
+* `scripts/` — Data verification, resampling, manifest generation, and CRM diagnostic scripts.
+* `data/manifests/` — Tracked utterance split lists (`train_ids.txt` and `test_ids.txt`).
 * `requirements.txt` — Core Python packages needed to run the project.
 * `.gitignore` — Rules to keep large audio files, checkpoints, and local environment files out of version control.
 

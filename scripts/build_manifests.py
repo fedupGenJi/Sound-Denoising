@@ -4,8 +4,8 @@ TRAIN_CLEAN_DIR = Path("data/train datasets/clean_trainset_28spk_wav")
 TEST_CLEAN_DIR = Path("data/test datasets/clean_testset_wav")
 MANIFEST_DIR = Path("data/manifests")
 
-# Optional: hold out speaker IDs from train for validation (set to set() for no val split)
-VAL_SPEAKERS: set[str] = set()
+# Hold out 2 speakers from train for speaker-disjoint validation
+VAL_SPEAKERS: set[str] = {"p226", "p227"}
 
 
 def get_speaker_id(utt_id: str) -> str:
