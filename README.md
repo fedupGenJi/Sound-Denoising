@@ -11,12 +11,24 @@ Real-world recordings frequently suffer from ambient noise, chatter, traffic, an
 This project uses the **VoiceBank-DEMAND** dataset via Kaggle:
 [VoiceBank-DEMAND on Kaggle](https://www.kaggle.com/datasets/jiangwq666/voicebank-demand)
 
-Initial integrity and round-trip checks on the local dataset splits produced the following results:
+Verification checks on the local splits produced the following results:
 
 | Split | Utterances Checked | Missing Files | SR / Length Mismatches | Bad Signals | STFT/CRM/iSTFT Smoke Test MSE |
 | :--- | :---: | :---: | :---: | :---: | :---: |
 | Train | 11,572 | 0 clean / 0 noisy | 0 / 0 | 0 | `1.12e-04` (`p226_001`) |
 | Test | 824 | 0 clean / 0 noisy | 0 / 0 | 0 | `1.28e-05` (`p232_001`) |
+
+### CRM Range & Bounding Check (30-Utterance Sample, `seed=42`, `eps=1e-08`)
+
+* **CRM Real percentiles:** `min=-4471.36`, `p1=-0.92`, `p5=-0.22`, `p50=0.15`, `p95=1.16`, `p99=1.84`, `max=2424.73`
+* **CRM Imag percentiles:** `min=-165.94`, `p1=-1.25`, `p5=-0.48`, `p50=0.00`, `p95=0.48`, `p99=1.26`, `max=310.54`
+* **Mean round-trip waveform MSE:**
+  * `unclamped`: `4.173e-04`
+  * `clamp_2.0`: `4.247e-04`
+  * `clamp_5.0`: `4.206e-04`
+  * `clamp_10.0`: `4.191e-04`
+  * `tanh_inv`: `4.175e-04`
+  * `tanh_direct`: `4.203e-04`
 
 ## Goals
 
@@ -27,6 +39,7 @@ Initial integrity and round-trip checks on the local dataset splits produced the
 ## Repository Structure
 
 * `scripts/` — Helper utilities and verification scripts for working with the project workspace.
+* `data/manifests/` — Saved utterance split lists (`train_ids.txt` and `test_ids.txt`).
 * `requirements.txt` — Core Python packages needed to run the project.
 * `.gitignore` — Rules to keep large audio files, checkpoints, and local environment files out of version control.
 
