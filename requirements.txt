@@ -1,4 +1,8 @@
 numpy>=1.24.0
 soundfile>=0.12.0
-torch>=2.0.0
 scipy>=1.18.1
+
+# Default CPU PyTorch build (installs automatically with pip install -r requirements.txt).
+# For NVIDIA GPU / CUDA support, reinstall PyTorch with a matching CUDA wheel, e.g.:
+#   pip install torch torchaudio --index-url [https://download.pytorch.org/whl/cu132](https://download.pytorch.org/whl/cu132)
+torch>=2.0.0

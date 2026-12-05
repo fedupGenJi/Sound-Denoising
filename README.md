@@ -30,6 +30,16 @@ Audio files are resampled to **16 kHz** for training and evaluation (`data_16k/`
   * `tanh_inv`: `4.175e-04`
   * `tanh_direct`: `4.203e-04`
 
+## Model & Baseline Training
+
+* **Architecture:** `CompactNonCausalCRNUNet` in `src/model.py` (195,138 parameters) predicting 2-channel Complex Ratio Masks (real and imaginary components) from STFT inputs (`n_fft=512`, `hop_length=128`, Hann window).
+* **Dataset Pipeline:** `VoiceBankDemandDataset` in `src/dataset.py` loading 16 kHz utterance pairs from `data/manifests/` with fixed-length cropping/padding for training.
+* **Training & Evaluation:** `src/train.py` runs CRM L1 plus time-domain waveform L1 loss, saves checkpoints (`checkpoints/best.pt` and `checkpoints/last.pt`), and exports sample denoised audio under `outputs/samples/`.
+* **Hardware Acceleration:** `src/train.py` automatically detects and uses a CUDA-enabled GPU when available (verified on NVIDIA GeForce RTX 4060 Laptop GPU, CUDA 13.2) and falls back to CPU otherwise.
+* **Baseline Smoke Run (128 train / 32 val samples, 2 epochs):**
+  * Epoch 1: Train Loss `0.7461`, Val Loss `0.7522`, Val Wav L1 `0.0355`
+  * Epoch 2: Train Loss `0.5660`, Val Loss `0.6146`, Val Wav L1 `0.0241`
+
 ## Goals
 
 * **Cleaner speech:** Suppress unwanted background noise while preserving natural vocal clarity and timbre.
@@ -38,7 +48,7 @@ Audio files are resampled to **16 kHz** for training and evaluation (`data_16k/`
 
 ## Repository Structure
 
-* `src/` — PyTorch dataset, model, and training/evaluation modules.
+* `src/` — PyTorch dataset (`dataset.py`), model (`model.py`), and training/evaluation (`train.py`) modules.
 * `scripts/` — Data verification, resampling, manifest generation, and CRM diagnostic scripts.
 * `data/manifests/` — Tracked utterance split lists (`train_ids.txt` and `test_ids.txt`).
 * `requirements.txt` — Core Python packages needed to run the project.
@@ -46,7 +56,22 @@ Audio files are resampled to **16 kHz** for training and evaluation (`data_16k/`
 
 ## Getting Started
 
-1. Clone the repository and navigate to the project root.
-2. Create and activate a virtual environment, then install dependencies:
-   ```bash
-   pip install -r requirements.txt
+1. **Clone the repository** and navigate to the project root.
+
+2. **Create and activate a virtual environment, then install dependencies:**
+
+`pip install -r requirements.txt`
+
+By default, `pip install -r requirements.txt` installs the standard CPU PyTorch build. If you have an NVIDIA GPU, install a CUDA-enabled PyTorch wheel matching your driver—for example:
+
+`pip install torch torchaudio --index-url [https://download.pytorch.org/whl/cu132](https://download.pytorch.org/whl/cu132)`
+
+3. **Download the VoiceBank-DEMAND dataset from Kaggle:** Fetch the paired clean and noisy speech files and place them in your local `data/` directory (kept ignored in Git).
+
+4. **Resample audio to 16 kHz into `data_16k/`:** Run the offline resampling script once so all training and evaluation clips are standardized at 16 kHz in `data_16k/`:
+
+`python scripts/resample_16k.py`
+
+5. **Run training from the repository root:** Running with `-m` ensures Python resolves `src.*` module imports properly. By default, `src.train` runs a quick 2-epoch baseline (`--max-train-samples 128`, `--max-val-samples 32`), or you can pass custom flags for larger runs:
+
+`python -m src.train`
