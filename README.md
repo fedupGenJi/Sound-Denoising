@@ -30,15 +30,19 @@ Audio files are resampled to **16 kHz** for training and evaluation (`data_16k/`
   * `tanh_inv`: `4.175e-04`
   * `tanh_direct`: `4.203e-04`
 
-## Model & Baseline Training
+## Model & Training Results
 
 * **Architecture:** `CompactNonCausalCRNUNet` in `src/model.py` (195,138 parameters) predicting 2-channel Complex Ratio Masks (real and imaginary components) from STFT inputs (`n_fft=512`, `hop_length=128`, Hann window).
 * **Dataset Pipeline:** `VoiceBankDemandDataset` in `src/dataset.py` loading 16 kHz utterance pairs from `data/manifests/` with fixed-length cropping/padding for training.
-* **Training & Evaluation:** `src/train.py` runs CRM L1 plus time-domain waveform L1 loss, saves checkpoints (`checkpoints/best.pt` and `checkpoints/last.pt`), and exports sample denoised audio under `outputs/samples/`.
+* **Training & Evaluation:** `src/train.py` runs CRM L1 plus time-domain waveform L1 loss (`wav_weight=10.0`), saves checkpoints (`checkpoints/best.pt` and `checkpoints/last.pt`), and exports sample denoised audio under `outputs/samples/`.
 * **Hardware Acceleration:** `src/train.py` automatically detects and uses a CUDA-enabled GPU when available (verified on NVIDIA GeForce RTX 4060 Laptop GPU, CUDA 13.2) and falls back to CPU otherwise.
-* **Baseline Smoke Run (128 train / 32 val samples, 2 epochs):**
-  * Epoch 1: Train Loss `0.7461`, Val Loss `0.7522`, Val Wav L1 `0.0355`
-  * Epoch 2: Train Loss `0.5660`, Val Loss `0.6146`, Val Wav L1 `0.0241`
+
+### Training Benchmarks
+
+| Run | Split Sizes | Batch Size | Epochs | Start -> End Train Loss | Best Val Loss (Epoch) | Best Val Wav L1 |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **Baseline Smoke Test** | 128 train / 32 val | 8 | 2 | `0.7461` -> `0.5660` | `0.6146` (Epoch 02) | `0.0241` |
+| **Full-Dataset Run** | 10,830 train / 824 val | 16 | 40 | `0.3955` -> `0.2967` | `0.2759` (Epoch 30) | `0.0055` |
 
 ## Goals
 
@@ -64,7 +68,7 @@ Audio files are resampled to **16 kHz** for training and evaluation (`data_16k/`
 
 By default, `pip install -r requirements.txt` installs the standard CPU PyTorch build. If you have an NVIDIA GPU, install a CUDA-enabled PyTorch wheel matching your driver—for example:
 
-`pip install torch torchaudio --index-url [https://download.pytorch.org/whl/cu132](https://download.pytorch.org/whl/cu132)`
+`pip install torch torchaudio --index-url https://download.pytorch.org/whl/cu132`
 
 3. **Download the VoiceBank-DEMAND dataset from Kaggle:** Fetch the paired clean and noisy speech files and place them in your local `data/` directory (kept ignored in Git).
 
@@ -72,6 +76,10 @@ By default, `pip install -r requirements.txt` installs the standard CPU PyTorch 
 
 `python scripts/resample_16k.py`
 
-5. **Run training from the repository root:** Running with `-m` ensures Python resolves `src.*` module imports properly. By default, `src.train` runs a quick 2-epoch baseline (`--max-train-samples 128`, `--max-val-samples 32`), or you can pass custom flags for larger runs:
+5. **Run training from the repository root:** Running with `-m` ensures Python resolves `src.*` module imports properly. By default, `src.train` uses the full dataset splits (`--max-train-samples` and `--max-val-samples` default to `None`), or you can pass subset flags for quick smoke tests:
 
-`python -m src.train`
+`python -m src.train --epochs 40 --batch-size 16`
+
+For a fast 2-epoch smoke test:
+
+`python -m src.train --epochs 2 --max-train-samples 128 --max-val-samples 32 --batch-size 8`

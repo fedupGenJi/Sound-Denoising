@@ -32,6 +32,9 @@ checkpoints/
 outputs/
 logs/
 wandb/
+venv/
+__pycache__/
+*.pyc
 
 # Jupyter & Kaggle / Colab artifacts
 .ipynb_checkpoints/

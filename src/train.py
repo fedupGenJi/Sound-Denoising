@@ -80,9 +80,9 @@ def evaluate(
     total_losses, wav_losses = [], []
 
     for batch_idx, batch in enumerate(loader):
-        feat_in = batch["feat_in"].to(device)
-        crm_target = batch["crm_target"].to(device)
-        clean_wav = batch["clean_wav"].to(device)
+        feat_in = batch["feat_in"].to(device, non_blocking=True)
+        crm_target = batch["crm_target"].to(device, non_blocking=True)
+        clean_wav = batch["clean_wav"].to(device, non_blocking=True)
 
         pred_crm = model(feat_in)
         loss, _, wav_loss = compute_loss(
@@ -142,8 +142,8 @@ def parse_args():
     parser.add_argument("--batch-size", type=int, default=8)
     parser.add_argument("--epochs", type=int, default=2)
     parser.add_argument("--lr", type=float, default=1e-3)
-    parser.add_argument("--max-train-samples", type=int, default=128)
-    parser.add_argument("--max-val-samples", type=int, default=32)
+    parser.add_argument("--max-train-samples", type=int, default=None)
+    parser.add_argument("--max-val-samples", type=int, default=None)
     parser.add_argument("--num-workers", type=int, default=0)
     parser.add_argument("--seed", type=int, default=42)
     return parser.parse_args()
@@ -182,17 +182,20 @@ def main():
     if args.max_val_samples is not None:
         val_ds = Subset(val_ds, range(min(args.max_val_samples, len(val_ds))))
 
+    pin_mem = device.type == "cuda"
     train_loader = DataLoader(
         train_ds,
         batch_size=args.batch_size,
         shuffle=True,
         num_workers=args.num_workers,
+        pin_memory=pin_mem,
     )
     val_loader = DataLoader(
         val_ds,
         batch_size=args.batch_size,
         shuffle=False,
         num_workers=args.num_workers,
+        pin_memory=pin_mem,
     )
 
     model = CompactNonCausalCRNUNet(
@@ -211,9 +214,9 @@ def main():
         running_loss = 0.0
 
         for batch in train_loader:
-            feat_in = batch["feat_in"].to(device)
-            crm_target = batch["crm_target"].to(device)
-            clean_wav = batch["clean_wav"].to(device)
+            feat_in = batch["feat_in"].to(device, non_blocking=True)
+            crm_target = batch["crm_target"].to(device, non_blocking=True)
+            clean_wav = batch["clean_wav"].to(device, non_blocking=True)
 
             optimizer.zero_grad()
             pred_crm = model(feat_in)
