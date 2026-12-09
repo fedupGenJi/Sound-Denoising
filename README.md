@@ -36,6 +36,7 @@ Audio files are resampled to **16 kHz** for training and evaluation (`data_16k/`
 - **Dataset Pipeline:** `VoiceBankDemandDataset` in `src/dataset.py` loading 16 kHz utterance pairs from `data/manifests/` with fixed-length cropping/padding for training.
 - **Training & Evaluation:** `src/train.py` runs CRM L1 plus time-domain waveform L1 loss (`wav_weight=10.0`), saves checkpoints (`checkpoints/best.pt` and `checkpoints/last.pt`), and exports sample denoised audio under `outputs/samples/`.
 - **Custom Audio Inference:** `scripts/denoise.py` loads a trained checkpoint (defaulting to `checkpoints/best.pt`), converts input audio to mono 16 kHz, applies STFT/CRM/iSTFT inference in optional time chunks, and saves denoised `.wav` files (with `--keep-orig-sr` to resample back to the original sample rate).
+- **Constant vs. Non-Constant Noise Comparison:** `scripts/constvsnonconst_comparison.py` compares noisy, denoised, and clean/no-noise reference audio across constant and non-constant/transition noise recordings, outputting RMS/spectrogram plots (`outputs/week3_plots/`) and dBFS attenuation summaries.
 - **Hardware Acceleration:** `src/train.py` and `scripts/denoise.py` automatically detect and use a CUDA-enabled GPU when available (verified on NVIDIA GeForce RTX 4060 Laptop GPU, CUDA 13.2) and fall back to CPU otherwise.
 
 ### Training Benchmarks
@@ -44,6 +45,13 @@ Audio files are resampled to **16 kHz** for training and evaluation (`data_16k/`
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
 | **Baseline Smoke Test** | 128 train / 32 val | 8 | 2 | `0.7461` -> `0.5660` | `0.6146` (Epoch 02) | `0.0241` |
 | **Full-Dataset Run** | 10,830 train / 824 val | 16 | 40 | `0.3955` -> `0.2967` | `0.2759` (Epoch 30) | `0.0055` |
+
+### Constant vs. Non-Constant Noise Findings
+
+| Noise Condition | Mean Noise Reduction vs. Ref (dB) | Noisy Mean (dBFS) | Denoised Mean (dBFS) | Reference Mean (dBFS) |
+| :--- | :---: | :---: | :---: | :---: |
+| **Constant Noise** | `7.68 dB` | `-34.2 dBFS` | `-41.9 dBFS` | `-38.1 dBFS` |
+| **Non-Constant / Transition Noise** | `6.79 dB` | `-36.2 dBFS` | `-43.0 dBFS` | `-38.1 dBFS` |
 
 ## Goals
 
@@ -54,7 +62,7 @@ Audio files are resampled to **16 kHz** for training and evaluation (`data_16k/`
 ## Repository Structure
 
 - `src/` — PyTorch dataset (`dataset.py`), model (`model.py`), and training/evaluation (`train.py`) modules.
-- `scripts/` — Data verification, resampling, manifest generation, CRM diagnostic scripts, and custom audio inference (`denoise.py`).
+- `scripts/` — Data verification, resampling, manifest generation, CRM diagnostic scripts, custom audio inference (`denoise.py`), and noise comparison plotting (`constvsnonconst_comparison.py`).
 - `data/manifests/` — Tracked utterance split lists (`train_ids.txt` and `test_ids.txt`).
 - `requirements.txt` — Core Python packages needed to run the project.
 - `.gitignore` — Rules to keep large audio files, checkpoints, and local environment files out of version control.
@@ -92,3 +100,7 @@ For a fast 2-epoch smoke test:
 To process a folder and keep each file's original sample rate:
 
 `python -m scripts.denoise --input path/to/noisy_folder --output outputs/custom_denoised --keep-orig-sr`
+
+7. **Compare constant vs. non-constant noise outputs:** Run `scripts.constvsnonconst_comparison` with your constant, non-constant/transition, and reference `.wav` files to generate comparison charts and summary metrics:
+
+`python -m scripts.constvsnonconst_comparison --const-noisy path/to/const_noisy.wav --const-denoised path/to/const_denoised.wav --const-ref path/to/const_ref.wav --nonconst-noisy path/to/nonconst_noisy.wav --nonconst-denoised path/to/nonconst_denoised.wav --nonconst-ref path/to/nonconst_ref.wav --out-dir outputs/week3_plots`
