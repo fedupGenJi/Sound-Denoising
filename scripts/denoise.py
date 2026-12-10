@@ -5,6 +5,7 @@ import soundfile as sf
 import torch
 import torch.nn.functional as F
 
+from src.enhance import load_enhancer
 from src.model import CompactNonCausalCRNUNet
 
 
@@ -137,7 +138,7 @@ def parse_args():
     parser.add_argument("--hop-length", type=int, default=128)
     parser.add_argument("--base-channels", type=int, default=16)
     parser.add_argument("--rnn-hidden", type=int, default=64)
-    parser.add_argument("--chunk-seconds", type=float, default=10.0, help="Process in N-second chunks (0 or negative for full clip)")
+    parser.add_argument("--chunk-seconds", type=float, default=20.0, help="Chunk length for long files; chunks overlap by 1 s and are crossfaded")
     parser.add_argument("--keep-orig-sr", action="store_true", help="Resample output back to original input sample rate")
     return parser.parse_args()
 
@@ -146,14 +147,8 @@ def main():
     args = parse_args()
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
-    model = CompactNonCausalCRNUNet(
-        base_channels=args.base_channels,
-        rnn_hidden=args.rnn_hidden,
-    ).to(device)
-
-    state_dict = torch.load(args.checkpoint, map_location=device)
-    model.load_state_dict(state_dict)
-    model.eval()
+    # Works with v1 (bare state_dict) and v2 (checkpoints_v2/*.pt) checkpoints
+    enhancer = load_enhancer(args.checkpoint, device=device)
 
     files = collect_audio_files(args.input)
     if not files:
@@ -164,20 +159,16 @@ def main():
     if not single_file_mode:
         args.output.mkdir(parents=True, exist_ok=True)
 
-    print(f"Running inference on {device} using checkpoint: {args.checkpoint}")
+    print(f"Running inference on {device} using {enhancer.kind} checkpoint: {args.checkpoint}")
 
     for src_file in files:
         wav, orig_sr = sf.read(src_file, always_2d=False)
         wav_16k = to_mono_16k(wav, orig_sr, target_sr=16000)
-        denoised_16k = denoise_waveform(
-            model=model,
-            wav_16k=wav_16k,
-            device=device,
-            n_fft=args.n_fft,
-            hop_length=args.hop_length,
-            chunk_seconds=args.chunk_seconds,
-            sample_rate=16000,
-        )
+        chunk = args.chunk_seconds if args.chunk_seconds and args.chunk_seconds > 0 else 1e9
+        denoised_16k = enhancer(wav_16k.astype(np.float32), chunk_s=chunk)
+        peak = float(np.max(np.abs(denoised_16k))) if len(denoised_16k) else 0.0
+        if peak > 1.0:
+            denoised_16k = denoised_16k / peak * 0.99
 
         out_wav = denoised_16k
         out_sr = 16000

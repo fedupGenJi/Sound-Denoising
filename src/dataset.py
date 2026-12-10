@@ -134,3 +134,141 @@ class VoiceBankDemandDataset(Dataset):
             "noisy_wav": noisy_wav,
             "clean_wav": clean_wav,
         }
+
+# --------------------------------------------------------------------------- v2: waveform datasets
+import os
+
+from src.noise_aug import fit_length, make_nonstationary, mix_at_snr
+
+
+def read_pair(clean_dir: Path, noisy_dir: Path, uid: str) -> tuple[np.ndarray, np.ndarray]:
+    clean = VoiceBankDemandDataset._read_mono(Path(clean_dir) / f"{uid}.wav")
+    noisy = VoiceBankDemandDataset._read_mono(Path(noisy_dir) / f"{uid}.wav")
+    n = min(len(clean), len(noisy))
+    return clean[:n], noisy[:n]
+
+
+class DynamicMixDataset(Dataset):
+    """Waveform pairs for v2 training with on-the-fly remixing.
+
+    Each item is either the original VoiceBank pair (prob `p_original`) or the clean utterance
+    mixed with the noise track of another random utterance (noise = noisy - clean) at a random SNR.
+    With prob `p_nonstationary` that noise is turned into bursts / level swings / clicks / a noise switch.
+    A random gain is applied so the model does not depend on the recording level.
+    """
+
+    def __init__(
+        self,
+        manifest_path: Path,
+        clean_dir: Path,
+        noisy_dir: Path,
+        segment_samples: int = 48000,
+        sample_rate: int = 16000,
+        p_original: float = 0.3,
+        p_nonstationary: float = 0.5,
+        snr_range: tuple[float, float] = (-5.0, 15.0),
+        gain_range_db: tuple[float, float] = (-10.0, 6.0),
+    ):
+        self.utt_ids = load_ids(manifest_path)
+        self.clean_dir, self.noisy_dir = Path(clean_dir), Path(noisy_dir)
+        self.seg = segment_samples
+        self.sr = sample_rate
+        self.p_original = p_original
+        self.p_nonstationary = p_nonstationary
+        self.snr_range = snr_range
+        self.gain_range_db = gain_range_db
+        self._rng = None
+        self._pid = None
+
+    def __len__(self) -> int:
+        return len(self.utt_ids)
+
+    @property
+    def rng(self) -> np.random.Generator:
+        if self._rng is None or self._pid != os.getpid():
+            self._rng = np.random.default_rng(torch.initial_seed() % (2**32))
+            self._pid = os.getpid()
+        return self._rng
+
+    def _noise_track(self, uid: str) -> np.ndarray:
+        clean, noisy = read_pair(self.clean_dir, self.noisy_dir, uid)
+        return noisy - clean
+
+    def _crop_pair(self, clean, noisy):
+        n = len(clean)
+        if n >= self.seg:
+            s = int(self.rng.integers(0, n - self.seg + 1))
+            return clean[s : s + self.seg], noisy[s : s + self.seg]
+        pad = self.seg - n
+        return np.pad(clean, (0, pad)), np.pad(noisy, (0, pad))
+
+    def __getitem__(self, idx: int) -> dict:
+        rng = self.rng
+        uid = self.utt_ids[idx]
+        clean, noisy = read_pair(self.clean_dir, self.noisy_dir, uid)
+        clean, noisy = self._crop_pair(clean, noisy)
+
+        if rng.random() >= self.p_original:
+            other = self.utt_ids[int(rng.integers(0, len(self.utt_ids)))]
+            noise = fit_length(self._noise_track(other), self.seg, rng)
+            if rng.random() < self.p_nonstationary:
+                second = None
+                if rng.random() < 0.5:
+                    second = fit_length(self._noise_track(self.utt_ids[int(rng.integers(0, len(self.utt_ids)))]), self.seg, rng)
+                noise = make_nonstationary(noise, self.sr, rng, other=second)
+            noisy, _ = mix_at_snr(clean, noise, float(rng.uniform(*self.snr_range)))
+
+        g = float(10 ** (rng.uniform(*self.gain_range_db) / 20))
+        clean, noisy = clean * g, noisy * g
+        peak = float(np.max(np.abs(noisy))) if len(noisy) else 0.0
+        if peak > 0.99:
+            clean, noisy = clean * (0.99 / peak), noisy * (0.99 / peak)
+
+        return {
+            "utt_id": uid,
+            "noisy_wav": torch.from_numpy(noisy.astype(np.float32)),
+            "clean_wav": torch.from_numpy(clean.astype(np.float32)),
+        }
+
+
+def build_eval_set(
+    ids: list[str],
+    clean_dir: Path,
+    noisy_dir: Path,
+    condition: str,
+    snr_db: float | None = None,
+    seed: int = 1234,
+    sample_rate: int = 16000,
+) -> list[dict]:
+    """Deterministic full-length evaluation mixtures.
+
+    condition:
+      "original" - the dataset's own noisy file
+      "constant" - clean + the (unchanged) noise track of a different utterance, at snr_db
+      "burst"    - the same clean + the same noise track made non-stationary (bursts + clicks), at the same snr_db
+    "constant" and "burst" share clean speech, noise recording and overall SNR, so the only difference
+    between them is how the noise changes over time.
+    """
+    items = []
+    n_ids = len(ids)
+    for i, uid in enumerate(ids):
+        clean, noisy = read_pair(clean_dir, noisy_dir, uid)
+        if condition == "original":
+            items.append({"utt_id": uid, "clean": clean, "noisy": noisy})
+            continue
+        rng = np.random.default_rng([seed, i])
+        donor = ids[(i + 1 + int(rng.integers(0, n_ids - 1))) % n_ids]
+        if donor == uid:
+            donor = ids[(i + 1) % n_ids]
+        dc, dn = read_pair(clean_dir, noisy_dir, donor)
+        noise = fit_length(dn - dc, len(clean), rng)
+        if condition == "burst":
+            noise = make_nonstationary(noise, sample_rate, rng, kinds=("bursts", "impulses"))
+        elif condition != "constant":
+            raise ValueError(condition)
+        mix, _ = mix_at_snr(clean, noise, float(snr_db))
+        peak = float(np.max(np.abs(mix)))
+        if peak > 0.99:
+            clean, mix = clean * (0.99 / peak), mix * (0.99 / peak)
+        items.append({"utt_id": uid, "clean": clean.astype(np.float32), "noisy": mix.astype(np.float32)})
+    return items

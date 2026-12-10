@@ -101,6 +101,20 @@ To process a folder and keep each file's original sample rate:
 
 `python -m scripts.denoise --input path/to/noisy_folder --output outputs/custom_denoised --keep-orig-sr`
 
-7. **Compare constant vs. non-constant noise outputs:** Run `scripts.constvsnonconst_comparison` with your constant, non-constant/transition, and reference `.wav` files to generate comparison charts and summary metrics:
+7. **Train the v2 model (better on bursty / non-constant noise):** `src/train_v2.py` trains `DPCRN` (`src/model_v2.py`, 712k parameters: compressed-spectrum input, dual-path time + frequency GRUs, full-resolution bounded mask) on dynamically remixed noise, where about half of the noise is turned into bursts, clicks, level swings or noise switches (`src/noise_aug.py`). It validates on the held-out speakers in `val_ids.txt` with SI-SDR and STOI under steady and burst noise, and saves to `checkpoints_v2/`. The defaults are intentionally light (2 s clips, batch 8, 2 workers, 40 ms pause per step).
+
+`python -m src.train_v2 --epochs 60`
+
+Resume after an interruption:
+
+`python -m src.train_v2 --epochs 60 --resume checkpoints_v2/last.pt`
+
+8. **Benchmark v1 vs v2:** `scripts/compare_models.py` scores unprocessed audio, v1 and v2 on the same test clips under the original noise, steady noise and burst noise at equal SNR. It reports SI-SDR, STOI, PESQ (if `pesq` is installed), noise removed between words, and the loudest leftover noise between words. It also runs your `testaudio/` recordings and writes tables, charts and example `.wav` files to `outputs/benchmark/`.
+
+`python -m scripts.compare_models --n 200`
+
+`scripts/denoise.py` accepts v2 checkpoints too, for example `--checkpoint checkpoints_v2/best.pt`.
+
+9. **Compare constant vs. non-constant noise outputs:** Run `scripts.constvsnonconst_comparison` with your constant, non-constant/transition, and reference `.wav` files to generate comparison charts and summary metrics:
 
 `python -m scripts.constvsnonconst_comparison --const-noisy path/to/const_noisy.wav --const-denoised path/to/const_denoised.wav --const-ref path/to/const_ref.wav --nonconst-noisy path/to/nonconst_noisy.wav --nonconst-denoised path/to/nonconst_denoised.wav --nonconst-ref path/to/nonconst_ref.wav --out-dir outputs/week3_plots`
