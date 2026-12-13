@@ -87,6 +87,23 @@ Best epoch: **59** (mean SI-SDR 16.56 dB). Validation speakers p226/p227, full-l
 
 v2 scores as well on burst noise as on steady noise (17.11 vs 16.07 dB). On the same kind of test, v1 dropped 6 to 8 dB on bursts in an early 4-clip check. Burst can score slightly higher than steady because, at the same average SNR, burst noise has quiet stretches between the spikes. Gains after epoch 40 are small (16.46 -> 16.56 dB mean SI-SDR).
 
+### v1 vs v2 Benchmark
+
+`scripts/compare_models.py` ran the noisy input, v1 and v2 on the same clips. "Steady" and "burst" use the same speech, the same recorded noise and the same SNR; only the timing of the noise differs. Full write-up with figures: `docs/v1_vs_v2_report.pdf` (figures from `scripts/plot_training_v2.py` and `scripts/plot_comparison.py`).
+
+| Condition (200 test clips) | SI-SDR noisy | SI-SDR v1 | SI-SDR v2 | STOI v1 | STOI v2 |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| Original noise | 8.47 | 19.89 | **20.42** | 0.934 | **0.948** |
+| Steady, 0 dB | 0.00 | 14.66 | **16.02** | 0.898 | **0.928** |
+| Burst, 0 dB | 0.00 | 6.29 | **16.88** | 0.851 | **0.940** |
+| Steady, 5 dB | 5.00 | 18.10 | **18.86** | 0.928 | **0.946** |
+| Burst, 5 dB | 5.00 | 11.07 | **19.67** | 0.896 | **0.955** |
+
+- From steady to burst noise, v1 loses 7.0 to 8.4 dB SI-SDR; v2 gains 0.8 to 0.9 dB. v2 is better on 100% of clips in both burst conditions. The 150 validation-speaker clips (p226/p227, unseen by both models) show the same pattern.
+- On `testaudio/nonconst_noise.wav`, during the loudest burst (12.7–15.3 s), energy above 2 kHz drops 4.7 dB with v1 and 10.2 dB with v2.
+- Trade-off: on steady noise, v1 removes 4 to 7 dB more noise between words than v2, but keeps the speech less intact (lower SI-SDR and STOI).
+- v1's `best.pt` was chosen on the test set, so these test numbers favour v1.
+
 ## Goals
 
 - **Cleaner speech:** Suppress unwanted background noise while preserving natural vocal clarity and timbre.
