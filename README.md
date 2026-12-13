@@ -100,9 +100,37 @@ v2 scores as well on burst noise as on steady noise (17.11 vs 16.07 dB). On the 
 | Burst, 5 dB | 5.00 | 11.07 | **19.67** | 0.896 | **0.955** |
 
 - From steady to burst noise, v1 loses 7.0 to 8.4 dB SI-SDR; v2 gains 0.8 to 0.9 dB. v2 is better on 100% of clips in both burst conditions. The 150 validation-speaker clips (p226/p227, unseen by both models) show the same pattern.
-- On `testaudio/nonconst_noise.wav`, during the loudest burst (12.7–15.3 s), energy above 2 kHz drops 4.7 dB with v1 and 10.2 dB with v2.
+- On `testaudio/nonconst_noise.wav`, during the loudest burst (12.7–15.3 s), energy above 2 kHz drops 5.2 dB with v1 and 10.6 dB with v2 (see below).
 - Trade-off: on steady noise, v1 removes 4 to 7 dB more noise between words than v2, but keeps the speech less intact (lower SI-SDR and STOI).
 - v1's `best.pt` was chosen on the test set, so these test numbers favour v1.
+
+### Why v1 Fails on Non-Constant Noise and How v2 Fixes It
+
+**What goes wrong.** v1 handles steady noise well but lets sudden noise through: clicks, bursts and noise that switches on mid-sentence. The test that shows it keeps the speech, the recorded noise and the SNR identical and only changes the noise's timing (`scripts/plot_burst_failure.py` -> `outputs/figures/v1_burst_failure.png`, `outputs/figures/testaudio_burst_zoom.png`):
+
+| Evidence | v1 | v2 |
+| :--- | :---: | :---: |
+| Mean SI-SDR lost when the same noise turns bursty (0 dB / 5 dB SNR, 200 test clips) | 8.4 / 7.0 dB | -0.9 / -0.8 dB |
+| Test clips where bursts score at least 1 dB worse than steady noise (0 dB) | 96% | 13% |
+| Error level during the loudest 5% of noise frames, clip p232_002 burst@0dB (noise there: -15.8 dBFS) | -19.7 dBFS | **-35.3 dBFS** |
+| Error level in the other 95% of frames, same clip | -44.0 dBFS | -46.3 dBFS |
+| `testaudio/nonconst_noise.wav`, energy above 2 kHz during the 12.7–15.3 s burst (input -16.2 dB) | -21.4 dB | **-26.8 dB** |
+| `testaudio/nonconst_noise.wav`, noise removed between words | 16.3 dB | **23.9 dB** |
+| `testaudio/const_noise.wav`, noise removed between words | 18.0 dB | 19.3 dB |
+
+Between bursts the two models are almost equally good (-44 vs -46 dBFS error). The whole difference is what happens when the noise jumps: v1's error rises with the noise, while v2's stays about 15 dB lower. On the real recordings, v1 is close to v2 on the constant-noise file and falls well behind on the non-constant one.
+
+**Why it happens, and what v2 changes.** The likely causes, from how v1 was built and trained:
+
+| Cause in v1 | Effect on non-constant noise | v2 change |
+| :--- | :--- | :--- |
+| Trained only on the fixed VoiceBank pairs. Over a 2 s crop that noise is mostly steady, and it never switches on or off mid-clip. | The model learns "estimate a steady noise floor and subtract it". A burst that does not match the floor it estimated from the surrounding audio passes through. | `DynamicMixDataset` remixes every clip each epoch at -5 to 15 dB SNR, and about 35% of clips get bursts, level swings, clicks or noise switches (`src/noise_aug.py`). |
+| Raw (linear) real/imag STFT input. | A burst 20 dB louder makes the input 10x larger, a range the model rarely saw in training. | Power-law compressed input (magnitude^0.3), so a 20 dB jump becomes about 6 dB, plus random -10 to +6 dB input gain in training. |
+| One BiGRU across time per frequency band, after the frequency axis is downsampled 4x. | Each band's noise estimate comes from the whole clip, so a sudden broadband burst is under-suppressed. | Dual-path GRUs: one across frequency within each frame (sees the burst's broadband shape in that frame) and one across time. |
+| Mask predicted at 129 frequency bins and interpolated to 257; unbounded (targets clipped at ±10). | It cannot cut narrow hum lines (the 1–2 kHz lines stay in v1's `nonconst` output), and noisy frames can be passed or boosted. | Full-resolution 257-bin mask, bounded to magnitude ≤ 1, so it can only remove energy. |
+| Loss = mask L1 + waveform L1; `best.pt` chosen by loss on the first 2 s of test clips with the original noise only. | Nothing in training or checkpoint choice rewarded handling bursts. | Asymmetric loss that penalises leftover noise, plus SI-SDR and multi-resolution STFT terms. `best.pt` is chosen on held-out speakers with burst noise in the score. |
+
+These are design-level explanations. The benchmark measures the combined effect, not each cause on its own; an ablation (for example, v1 retrained with dynamic mixing only) would be needed to say how much each one contributes.
 
 ## Goals
 
@@ -113,7 +141,7 @@ v2 scores as well on burst noise as on steady noise (17.11 vs 16.07 dB). On the 
 ## Repository Structure
 
 - `src/` — Dataset loaders (`dataset.py`), v1 model and training (`model.py`, `train.py`), v2 model, losses and training (`model_v2.py`, `losses.py`, `train_v2.py`), noise augmentation (`noise_aug.py`), metrics (`metrics.py`), and a loader that runs either checkpoint (`enhance.py`).
-- `scripts/` — Data verification, resampling, manifest generation, CRM diagnostic scripts, custom audio inference (`denoise.py`), noise comparison plotting (`constvsnonconst_comparison.py`), v1 vs v2 benchmark (`compare_models.py`), and crash-tolerant training (`train_until_done.py`).
+- `scripts/` — Data verification, resampling, manifest generation, CRM diagnostic scripts, custom audio inference (`denoise.py`), noise comparison plotting (`constvsnonconst_comparison.py`), v1 vs v2 benchmark (`compare_models.py`), v1 vs v2 figures (`plot_comparison.py`, `plot_training_v2.py`, `plot_burst_failure.py`), real-recording comparison (`compare_testaudio.py`), and crash-tolerant training (`train_until_done.py`).
 - `docs/` — Workflow review and improvement report (`denoising_workflow_report.pdf`).
 - `data/manifests/` — Tracked utterance split lists (`train_ids.txt`, `val_ids.txt` and `test_ids.txt`).
 - `requirements.txt` — Core Python packages needed to run the project.
@@ -170,6 +198,8 @@ On a machine that crashes during long runs, let a wrapper restart from `last.pt`
 `python -m scripts.compare_models --n 200`
 
 `scripts/denoise.py` accepts v2 checkpoints too, for example `--checkpoint checkpoints_v2/best.pt`.
+
+Figures from the benchmark: `python -m scripts.plot_comparison --test outputs/benchmark_test --val outputs/benchmark_val` and `python -m scripts.plot_burst_failure`. To compare your own denoised recordings (`<name>_denoised.wav` in each folder), run `python -m scripts.compare_testaudio --noisy testaudio --v1 outputs/testaudio_v1 --v2 outputs/testaudio_v2`. It writes figures and tables to `outputs/testaudio_compare/`.
 
 9. **Compare constant vs. non-constant noise outputs:** Run `scripts.constvsnonconst_comparison` with your constant, non-constant/transition, and reference `.wav` files to generate comparison charts and summary metrics:
 
