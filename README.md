@@ -44,7 +44,9 @@ Audio files are resampled to **16 kHz** for training and evaluation (`data_16k/`
 | Run | Split Sizes | Batch Size | Epochs | Start -> End Train Loss | Best Val Loss (Epoch) | Best Val Wav L1 |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
 | **Baseline Smoke Test** | 128 train / 32 val | 8 | 2 | `0.7461` -> `0.5660` | `0.6146` (Epoch 02) | `0.0241` |
-| **Full-Dataset Run** | 10,830 train / 824 val | 16 | 40 | `0.3955` -> `0.2967` | `0.2759` (Epoch 30) | `0.0055` |
+| **Full-Dataset Run** | 10,830 train / 824 val* | 16 | 40 | `0.3955` -> `0.2967` | `0.2759` (Epoch 30) | `0.0055` |
+
+\* v1's "val" split was the 824-utterance **test** set (the `--val-manifest` default), so v1's `best.pt` was chosen on test data. On the full test set at full length, v1 scores SI-SDR 8.45 dB (noisy) -> 19.20 dB (denoised).
 
 ### Constant vs. Non-Constant Noise Findings
 
@@ -52,6 +54,38 @@ Audio files are resampled to **16 kHz** for training and evaluation (`data_16k/`
 | :--- | :---: | :---: | :---: | :---: |
 | **Constant Noise** | `7.68 dB` | `-34.2 dBFS` | `-41.9 dBFS` | `-38.1 dBFS` |
 | **Non-Constant / Transition Noise** | `6.79 dB` | `-36.2 dBFS` | `-43.0 dBFS` | `-38.1 dBFS` |
+
+## v2 Model & Training Results
+
+- **Architecture:** `DPCRN` in `src/model_v2.py` (711,618 parameters). Power-law compressed STFT input (`|X|^0.3` real, imaginary and magnitude), 4 convolutional encoder stages, 2 dual-path blocks (BiGRU across frequency in each frame, then across time in each band), and a decoder that predicts a full-resolution, bounded complex mask (`|M| <= 1`). Waveform in, waveform out.
+- **Data:** `DynamicMixDataset` in `src/dataset.py` remixes every clip on the fly. 30% of clips are the original VoiceBank pair; 70% use the clean speech with another utterance's noise track (`noisy - clean`) at a random SNR from -5 to 15 dB. Half of those remixes get non-stationary noise from `src/noise_aug.py` (bursts, level swings, clicks, noise switches), plus a random -10 to +6 dB gain.
+- **Loss:** `src/losses.py`: compressed spectral loss + asymmetric loss (extra penalty for leftover noise) + 0.1 x multi-resolution STFT loss + 0.002 x negative SI-SDR.
+- **Training:** `src/train_v2.py`, 60 epochs, AdamW (lr 1e-3, 1,000 warm-up steps, cosine decay to 1e-5), batch 8 x 2 s, bf16 mixed precision, about 4.9 hours on the RTX 4060 Laptop GPU. `scripts/train_until_done.py` resumed it automatically after crashes.
+
+### How v1 and v2 differ in training and choosing `best.pt`
+
+| | v1 (`src/train.py`) | v2 (`src/train_v2.py`) |
+| :--- | :--- | :--- |
+| **Training data** | Fixed VoiceBank noisy/clean pairs, random 2 s crop | Pairs remixed every epoch with new noise and SNR; about 35% of clips have bursty, non-constant noise |
+| **Loss** | L1 on clamped complex-mask targets + 10 x waveform L1 | Compressed spectral + asymmetric (leftover noise) + multi-resolution STFT + SI-SDR |
+| **Validation set** | Test set (824 utterances, speakers p232/p257) | Held-out training speakers p226 and p227 (`val_ids.txt`); the test set is never used |
+| **What is scored** | First 2 s of each clip | Full-length clips, 150 utterances x 3 conditions: original noise, steady noise at 5 dB, burst noise at 5 dB |
+| **Score used to pick `best.pt`** | Lowest validation loss | Highest mean SI-SDR across the three conditions (STOI and leftover noise between words are logged too) |
+| **Learning rate** | Constant 1e-3 | Warm-up then cosine decay |
+| **Checkpoint contents** | Weights only | Weights, model settings, optimizer, epoch, metrics (resumable) |
+
+### v2 Validation Results (`checkpoints_v2/log.csv`)
+
+Best epoch: **59** (mean SI-SDR 16.56 dB). Validation speakers p226/p227, full-length clips; "steady" and "burst" use the same speech and noise recordings at the same 5 dB SNR.
+
+| Epoch | Train Loss | SI-SDR original (dB) | SI-SDR steady (dB) | SI-SDR burst (dB) | STOI burst | Noise removed between words, burst (dB) |
+| :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| 1 | `0.221` | 10.12 | 9.43 | 10.54 | 0.843 | 16.5 |
+| 10 | `0.102` | 15.45 | 14.98 | 15.91 | 0.900 | 21.3 |
+| 30 | `0.087` | 16.07 | 15.56 | 16.63 | 0.906 | 21.7 |
+| **59 (best)** | `0.079` | **16.51** | **16.07** | **17.11** | **0.911** | **22.5** |
+
+v2 scores as well on burst noise as on steady noise (17.11 vs 16.07 dB). On the same kind of test, v1 dropped 6 to 8 dB on bursts in an early 4-clip check. Burst can score slightly higher than steady because, at the same average SNR, burst noise has quiet stretches between the spikes. Gains after epoch 40 are small (16.46 -> 16.56 dB mean SI-SDR).
 
 ## Goals
 
@@ -61,9 +95,10 @@ Audio files are resampled to **16 kHz** for training and evaluation (`data_16k/`
 
 ## Repository Structure
 
-- `src/` — PyTorch dataset (`dataset.py`), model (`model.py`), and training/evaluation (`train.py`) modules.
-- `scripts/` — Data verification, resampling, manifest generation, CRM diagnostic scripts, custom audio inference (`denoise.py`), and noise comparison plotting (`constvsnonconst_comparison.py`).
-- `data/manifests/` — Tracked utterance split lists (`train_ids.txt` and `test_ids.txt`).
+- `src/` — Dataset loaders (`dataset.py`), v1 model and training (`model.py`, `train.py`), v2 model, losses and training (`model_v2.py`, `losses.py`, `train_v2.py`), noise augmentation (`noise_aug.py`), metrics (`metrics.py`), and a loader that runs either checkpoint (`enhance.py`).
+- `scripts/` — Data verification, resampling, manifest generation, CRM diagnostic scripts, custom audio inference (`denoise.py`), noise comparison plotting (`constvsnonconst_comparison.py`), v1 vs v2 benchmark (`compare_models.py`), and crash-tolerant training (`train_until_done.py`).
+- `docs/` — Workflow review and improvement report (`denoising_workflow_report.pdf`).
+- `data/manifests/` — Tracked utterance split lists (`train_ids.txt`, `val_ids.txt` and `test_ids.txt`).
 - `requirements.txt` — Core Python packages needed to run the project.
 - `.gitignore` — Rules to keep large audio files, checkpoints, and local environment files out of version control.
 
@@ -108,6 +143,10 @@ To process a folder and keep each file's original sample rate:
 Resume after an interruption:
 
 `python -m src.train_v2 --epochs 60 --resume checkpoints_v2/last.pt`
+
+On a machine that crashes during long runs, let a wrapper restart from `last.pt` automatically until all epochs are done:
+
+`python -m scripts.train_until_done --epochs 60`
 
 8. **Benchmark v1 vs v2:** `scripts/compare_models.py` scores unprocessed audio, v1 and v2 on the same test clips under the original noise, steady noise and burst noise at equal SNR. It reports SI-SDR, STOI, PESQ (if `pesq` is installed), noise removed between words, and the loudest leftover noise between words. It also runs your `testaudio/` recordings and writes tables, charts and example `.wav` files to `outputs/benchmark/`.
 
