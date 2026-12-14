@@ -46,3 +46,8 @@ __pycache__/
 .idea/
 .DS_Store
 Thumbs.db
+# Experiment outputs, listening test kit (key.csv must stay private), Kaggle upload
+runs/
+eval/per_utt/
+listening_test/
+kaggle_upload.zip

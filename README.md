@@ -132,6 +132,38 @@ Between bursts the two models are almost equally good (-44 vs -46 dBFS error). T
 
 These are design-level explanations. The benchmark measures the combined effect, not each cause on its own; an ablation (for example, v1 retrained with dynamic mixing only) would be needed to say how much each one contributes.
 
+## Paper Experiments: 2x2 Design, Ablations and Evaluation
+
+v1 and v2 differ in many ways at once (architecture, size, input, mask, training data, loss, schedule, checkpoint choice), so the v1 vs v2 benchmark shows that v2 is better as a whole system, not why. These experiments separate the causes. Every run uses `src/train_v2.py` with the same loss, 20-epoch schedule, batch, validation speakers and `best.pt` rule; only the named factor changes (`python -m scripts.run_experiments --list`):
+
+| Group | Runs | What it answers |
+| :--- | :--- | :--- |
+| 2x2 (3 seeds each) | A: v1 architecture + fixed pairs · B: v1 architecture + remix/bursts · C: v2 architecture + fixed pairs · D: v2 architecture + remix/bursts | Is the gain from the training data, the architecture, or both? |
+| Capacity | E: v1 architecture widened to v2's size (700,674 vs 711,618 parameters), remix/bursts | Is v2 better only because it is bigger? |
+| Ablations of D | F: no bursts in the remix · G: no input compression · H: unbounded mask · I: no across-frequency GRU · J: no asymmetric loss | Which v2 design choices matter? |
+
+"Fixed pairs" is v1's data (the original VoiceBank pairs, no remix, no gain change). All 2x2 cells use v2's loss, so the architecture and data effects are not mixed with the loss change; the loss is tested separately in J.
+
+**Evaluation** (`scripts/evaluate.py`, cached per utterance, resumable):
+
+- **Standard VoiceBank-DEMAND table:** all 824 test clips with wide-band PESQ, CSIG, CBAK, COVL (Loizou's composite measures, ported in `src/metrics.py`), SSNR, STOI and SI-SDR. Our noisy-input SSNR is 1.683 dB against the published 1.68. PESQ and the composite measures need the `pesq` package, which has no Windows build for Python 3.14, so they run on Kaggle (Linux).
+- **Steady vs burst noise** at 0 and 5 dB SNR on all 824 clips, and an **SNR sweep** from -5 to 20 dB.
+- **Real sudden sounds:** `scripts/build_esc50_set.py` mixes the test speech with 1–3 real events from ESC-50 at 0 and 5 dB SNR. The 12 categories include dog barks, door knocks, keyboard typing, glass breaking and car horns. No model trains on ESC-50 (Piczak 2015, CC BY-NC 3.0).
+- **Statistics:** `scripts/paper_tables.py` builds the tables (Markdown, CSV and LaTeX) with mean ± std over seeds and main effects plus the interaction for the 2x2. It runs paired Wilcoxon tests with bootstrap 95% confidence intervals and Holm correction, and draws the SNR-sweep and interaction figures.
+- **No-reference quality for real recordings:** DNSMOS P.835 (`scripts/dnsmos_score.py`, model from microsoft/DNS-Challenge). On `testaudio/`, the background score (BAK) is 2.88 for the noisy input, 3.78 for v1 and 4.09 for v2. On `nonconst_noise.wav` alone it is 1.98, 3.26 and 4.05.
+- **Efficiency:** `scripts/efficiency.py` reports parameters, GMAC per second of audio, and real-time factor on CPU and GPU. v1 needs 1.31 GMAC/s and v2 6.11. Both are non-causal (offline only).
+- **Listening test:** `scripts/make_listening_test.py` builds a blinded P.808-style rating page (`listening_test/index.html` + `stimuli/`; keep `key.csv` private). `scripts/analyze_listening.py` computes MOS with 95% CIs.
+
+**Running on Kaggle** (free GPU; this laptop's CPU is unreliable under long loads):
+
+1. `python -m scripts.pack_for_kaggle` writes `kaggle_upload.zip` (about 2.5 GB: `data_16k/` including `esc50_test/`, plus both `best.pt` files). Upload it as a private Kaggle dataset.
+2. Create a notebook with GPU (T4 x2 or P100) and Internet on, add the dataset, and run one cell:
+   `!git clone -q https://github.com/fedupGenJi/Sound-Denoising.git /kaggle/working/Sound-Denoising && cd /kaggle/working/Sound-Denoising && python kaggle/run_on_kaggle.py --data /kaggle/input/<dataset>`
+   Use *Save Version → Save & Run All* so it runs in the background (Kaggle stops a session at 12 hours; the script stops cleanly before that).
+3. For each next session, add the previous version's output as an input and append `--prev /kaggle/input/<previous-output>`. Finished runs are skipped and unfinished ones resume. Once all runs are done, the same command runs the evaluation, tables, figures and efficiency measurement into `/kaggle/working/eval/`.
+
+Runs are scheduled in priority order: the four 2x2 cells with seed 1, then E, then F–J, then seeds 2 and 3.
+
 ## Goals
 
 - **Cleaner speech:** Suppress unwanted background noise while preserving natural vocal clarity and timbre.
@@ -140,9 +172,10 @@ These are design-level explanations. The benchmark measures the combined effect,
 
 ## Repository Structure
 
-- `src/` — Dataset loaders (`dataset.py`), v1 model and training (`model.py`, `train.py`), v2 model, losses and training (`model_v2.py`, `losses.py`, `train_v2.py`), noise augmentation (`noise_aug.py`), metrics (`metrics.py`), and a loader that runs either checkpoint (`enhance.py`).
-- `scripts/` — Data verification, resampling, manifest generation, CRM diagnostic scripts, custom audio inference (`denoise.py`), noise comparison plotting (`constvsnonconst_comparison.py`), v1 vs v2 benchmark (`compare_models.py`), v1 vs v2 figures (`plot_comparison.py`, `plot_training_v2.py`, `plot_burst_failure.py`), real-recording comparison (`compare_testaudio.py`), and crash-tolerant training (`train_until_done.py`).
-- `docs/` — Workflow review and improvement report (`denoising_workflow_report.pdf`).
+- `src/` — Dataset loaders (`dataset.py`), v1 model and training (`model.py`, `train.py`), v2 model, losses and training (`model_v2.py`, `losses.py`, `train_v2.py`), noise augmentation (`noise_aug.py`), metrics including Loizou's composite measures (`metrics.py`), DNSMOS (`dnsmos.py`), a model factory for all experiment variants (`models.py`), and a loader that runs any checkpoint (`enhance.py`).
+- `scripts/` — Data verification, resampling, manifest generation, CRM diagnostic scripts, custom audio inference (`denoise.py`), noise comparison plotting (`constvsnonconst_comparison.py`), v1 vs v2 benchmark (`compare_models.py`), v1 vs v2 figures (`plot_comparison.py`, `plot_training_v2.py`, `plot_burst_failure.py`), real-recording comparison (`compare_testaudio.py`), crash-tolerant training (`train_until_done.py`), and the paper pipeline: experiment queue (`run_experiments.py`), evaluation (`evaluate.py`), tables and statistics (`paper_tables.py`), ESC-50 test set (`build_esc50_set.py`), DNSMOS (`dnsmos_score.py`), efficiency (`efficiency.py`), listening test (`make_listening_test.py`, `analyze_listening.py`) and Kaggle packing (`pack_for_kaggle.py`).
+- `kaggle/` — `run_on_kaggle.py`, the one-command Kaggle session (setup, training queue, evaluation).
+- `docs/` — Workflow review and improvement report (`denoising_workflow_report.pdf`) and the v1 vs v2 report (`v1_vs_v2_report.pdf`).
 - `data/manifests/` — Tracked utterance split lists (`train_ids.txt`, `val_ids.txt` and `test_ids.txt`).
 - `requirements.txt` — Core Python packages needed to run the project.
 - `.gitignore` — Rules to keep large audio files, checkpoints, and local environment files out of version control.

@@ -62,11 +62,15 @@ class DecoderBlock(nn.Module):
 
 
 class DualPathBlock(nn.Module):
-    def __init__(self, channels: int, hidden: int):
+    """freq_rnn=False drops the across-frequency GRU (time-only ablation, like v1's bottleneck)."""
+
+    def __init__(self, channels: int, hidden: int, freq_rnn: bool = True):
         super().__init__()
-        self.intra = nn.GRU(channels, hidden, batch_first=True, bidirectional=True)
-        self.intra_fc = nn.Linear(2 * hidden, channels)
-        self.intra_ln = nn.LayerNorm(channels)
+        self.freq_rnn = freq_rnn
+        if freq_rnn:
+            self.intra = nn.GRU(channels, hidden, batch_first=True, bidirectional=True)
+            self.intra_fc = nn.Linear(2 * hidden, channels)
+            self.intra_ln = nn.LayerNorm(channels)
         self.inter = nn.GRU(channels, hidden, batch_first=True, bidirectional=True)
         self.inter_fc = nn.Linear(2 * hidden, channels)
         self.inter_ln = nn.LayerNorm(channels)
@@ -85,10 +89,10 @@ class DualPathBlock(nn.Module):
 
     def _forward(self, x):
         b, c, f, t = x.shape
-        # across frequency, per frame
-        h = x.permute(0, 3, 2, 1).reshape(b * t, f, c)
-        h = self.intra_ln(self.intra_fc(self._rnn(self.intra, h)))
-        x = x + h.reshape(b, t, f, c).permute(0, 3, 2, 1)
+        if self.freq_rnn:  # across frequency, per frame
+            h = x.permute(0, 3, 2, 1).reshape(b * t, f, c)
+            h = self.intra_ln(self.intra_fc(self._rnn(self.intra, h)))
+            x = x + h.reshape(b, t, f, c).permute(0, 3, 2, 1)
         # across time, per band
         h = x.permute(0, 2, 3, 1).reshape(b * f, t, c)
         h = self.inter_ln(self.inter_fc(self._rnn(self.inter, h)))
@@ -111,9 +115,15 @@ class DPCRN(nn.Module):
         rnn_hidden: int = 96,
         num_dp_blocks: int = 2,
         compress_power: float = 0.3,
+        mask: str = "bounded",
+        freq_rnn: bool = True,
     ):
+        """Ablation switches: compress_power=1.0 feeds the raw spectrum, mask="unbounded" lets the
+        complex mask take any value (like v1), freq_rnn=False keeps only the across-time GRUs."""
         super().__init__()
-        self.n_fft, self.hop_length, self.p = n_fft, hop_length, compress_power
+        if mask not in ("bounded", "unbounded"):
+            raise ValueError(mask)
+        self.n_fft, self.hop_length, self.p, self.mask_mode = n_fft, hop_length, compress_power, mask
         self.register_buffer("window", torch.hann_window(n_fft), persistent=False)
         c0, c1, c2, c3 = channels
 
@@ -121,7 +131,7 @@ class DPCRN(nn.Module):
         self.enc1 = EncoderBlock(c0, c1)  # 129
         self.enc2 = EncoderBlock(c1, c2)  # 65
         self.enc3 = EncoderBlock(c2, c3)  # 33
-        self.dp = nn.Sequential(*[DualPathBlock(c3, rnn_hidden) for _ in range(num_dp_blocks)])
+        self.dp = nn.Sequential(*[DualPathBlock(c3, rnn_hidden, freq_rnn) for _ in range(num_dp_blocks)])
         self.dec3 = DecoderBlock(c3, c3, c2)  # 33 -> 65
         self.dec2 = DecoderBlock(c2, c2, c1)  # 65 -> 129
         self.dec1 = DecoderBlock(c1, c1, c0)  # 129 -> 257
@@ -139,7 +149,7 @@ class DPCRN(nn.Module):
         """noisy_wav [B, L] -> (enhanced wav [B, L], enhanced complex STFT [B, F, T])."""
         length = noisy_wav.shape[-1]
         spec = self.stft(noisy_wav.float())
-        comp = compress(spec, self.p)
+        comp = compress(spec, self.p) if self.p != 1.0 else spec
         feat = torch.stack([comp.real, comp.imag, comp.abs()], dim=1)  # [B, 3, F, T]
 
         s0 = self.enc0(feat)
@@ -154,9 +164,11 @@ class DPCRN(nn.Module):
         m = self.mask_out(h).float()  # [B, 2, F, T]
 
         mr, mi = m[:, 0], m[:, 1]
-        mag = torch.sqrt(mr * mr + mi * mi + 1e-8)
-        scale = torch.tanh(mag) / mag
-        mask = torch.complex(mr * scale, mi * scale)
+        if self.mask_mode == "bounded":
+            mag = torch.sqrt(mr * mr + mi * mi + 1e-8)
+            scale = torch.tanh(mag) / mag
+            mr, mi = mr * scale, mi * scale
+        mask = torch.complex(mr, mi)
         est_spec = spec * mask
         return self.istft(est_spec, length), est_spec
 

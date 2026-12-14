@@ -7,3 +7,7 @@ scipy>=1.18.1
 #   pip install torch torchaudio --index-url [https://download.pytorch.org/whl/cu132](https://download.pytorch.org/whl/cu132)
 torch>=2.0.0
 matplotlib>=3.11.2
+# Evaluation extras: onnxruntime for DNSMOS (scripts/dnsmos_score.py).
+# pesq and pystoi give PESQ / composite measures / official STOI; install them on Linux or Kaggle
+# (pesq has no Windows build for Python 3.14): pip install pesq pystoi
+onnxruntime>=1.18
