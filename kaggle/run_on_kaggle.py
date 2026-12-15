@@ -25,6 +25,7 @@ import time
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO))  # so `scripts.*` imports work when run as kaggle/run_on_kaggle.py
 WORK = Path("/kaggle/working")
 
 
@@ -34,7 +35,7 @@ def sh(cmd: list[str], **kw):
 
 
 def find(root: Path, name: str) -> Path | None:
-    for depth in range(4):
+    for depth in range(6):
         for p in root.glob("/".join(["*"] * depth + [name])):
             return p
     return None
@@ -96,8 +97,17 @@ def main():
         print(f"\n{len(unfinished)} runs unfinished; evaluation waits for the next session. Output saved in {WORK}.")
         return
     sweep = ["v1", "v2", "A_v1_static_s1", "D_dpcrn_dynamic_s1"]
-    sh([sys.executable, "-m", "scripts.evaluate", "--model", "v1=checkpoints/best.pt", "--model", "v2=checkpoints_v2/best.pt",
-        "--runs-dir", runs, "--sweep-models", *sweep, "--out", ev, "--workers", str(a.eval_workers)])
+    # Evaluation has its own budget: Kaggle kills the session at 12 h, and a killed session can lose its output.
+    left_h = a.hours - (time.time() - t0) / 3600 - 0.25
+    if left_h < 0.5:
+        print(f"\nNot enough time left for evaluation; it starts in the next session. Output saved in {WORK}.")
+        return
+    code = sh([sys.executable, "-m", "scripts.evaluate", "--model", "v1=checkpoints/best.pt", "--model", "v2=checkpoints_v2/best.pt",
+               "--runs-dir", runs, "--sweep-models", *sweep, "--out", ev, "--workers", str(a.eval_workers),
+               "--deadline-hours", f"{left_h:.2f}"])
+    if code != 0:
+        print(f"\nEvaluation stopped (exit {code}); the next session (with --prev) continues it. Output saved in {WORK}.")
+        return
     sh([sys.executable, "-m", "scripts.evaluate", "--check-noisy", "--out", ev])
     sh([sys.executable, "-m", "scripts.paper_tables", "--eval", ev])
     sh([sys.executable, "-m", "scripts.efficiency", "--model", "v1=checkpoints/best.pt", "--model", "v2=checkpoints_v2/best.pt",

@@ -48,6 +48,8 @@ def parse_args():
     p.add_argument("--out", type=Path, default=Path("eval"))
     p.add_argument("--workers", type=int, default=2, help="processes computing metrics")
     p.add_argument("--check-noisy", action="store_true")
+    p.add_argument("--deadline-hours", type=float, default=None,
+                   help="stop cleanly (exit code 3) before starting a file once this much time has passed; rerun to resume")
     return p.parse_args()
 
 
@@ -155,6 +157,9 @@ def main():
                 continue
             items = build()
             for s in todo:
+                if args.deadline_hours is not None and time.time() - t0 > args.deadline_hours * 3600:
+                    print(f"time budget of {args.deadline_hours:.2f} h used; stopping. Rerun to continue.", flush=True)
+                    raise SystemExit(3)
                 if s != "noisy" and s not in loaded:
                     loaded[s] = load_enhancer(systems[s], name=s)
                 futures = []
