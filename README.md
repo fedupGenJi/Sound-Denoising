@@ -75,6 +75,10 @@ Integrity and round-trip checks on the dataset splits produced the following res
 
 Both models are **mask-based** speech enhancers working on the short-time Fourier transform (STFT). The noisy audio is turned into a spectrogram (512-sample Hann window = 32 ms, hop 128 = 8 ms, giving 257 frequency bins per frame). The network predicts a complex mask, the mask is multiplied with the noisy spectrogram, and the inverse STFT gives the clean waveform. Both are U-Nets: convolutions shrink the frequency axis (never time), recurrent layers in the middle look at context, and a decoder with skip connections grows it back. Both are **non-causal**: their bidirectional GRUs look at the whole clip, past and future, so they suit files rather than live audio.
 
+![v1 and v2 architectures](docs/results/fig_architecture.png)
+
+Both models stage by stage, in matching columns (`python -m scripts.plot_architecture` redraws it; a vector PDF for the paper is next to the PNG). Panel (c) shows the key difference: v1's GRU runs only along time inside each frequency band, while v2's dual-path block first runs along frequency inside each frame, then along time.
+
 Shapes below are channels × frequency bins × frames (T frames = 125 per second of audio).
 
 ### v1: `CompactNonCausalCRNUNet` (`src/model.py`, 195,138 parameters)
@@ -335,7 +339,7 @@ Both models run far faster than real time even on a small CPU, but both are non-
 ## Repository Structure
 
 - `src/` — Dataset loaders (`dataset.py`), v1 model and training (`model.py`, `train.py`), v2 model, losses and training (`model_v2.py`, `losses.py`, `train_v2.py`), noise augmentation (`noise_aug.py`), metrics including Loizou's composite measures (`metrics.py`), DNSMOS (`dnsmos.py`), a model factory for all experiment variants (`models.py`), and a loader that runs any checkpoint (`enhance.py`).
-- `scripts/` — Data verification, resampling, manifest generation, CRM diagnostic scripts, custom audio inference (`denoise.py`), noise comparison plotting (`constvsnonconst_comparison.py`), v1 vs v2 benchmark (`compare_models.py`), v1 vs v2 figures (`plot_comparison.py`, `plot_training_v2.py`, `plot_burst_failure.py`), real-recording comparison (`compare_testaudio.py`), crash-tolerant training (`train_until_done.py`), and the paper pipeline: experiment queue (`run_experiments.py`), evaluation (`evaluate.py`), tables and statistics (`paper_tables.py`), ESC-50 test set (`build_esc50_set.py`), DNSMOS (`dnsmos_score.py`), efficiency (`efficiency.py`), listening test (`make_listening_test.py`, `analyze_listening.py`) and Kaggle packing (`pack_for_kaggle.py`).
+- `scripts/` — Data verification, resampling, manifest generation, CRM diagnostic scripts, custom audio inference (`denoise.py`), noise comparison plotting (`constvsnonconst_comparison.py`), v1 vs v2 benchmark (`compare_models.py`), v1 vs v2 figures (`plot_comparison.py`, `plot_training_v2.py`, `plot_burst_failure.py`), real-recording comparison (`compare_testaudio.py`), architecture figure (`plot_architecture.py`), crash-tolerant training (`train_until_done.py`), and the paper pipeline: experiment queue (`run_experiments.py`), evaluation (`evaluate.py`), tables and statistics (`paper_tables.py`), ESC-50 test set (`build_esc50_set.py`), DNSMOS (`dnsmos_score.py`), efficiency (`efficiency.py`), listening test (`make_listening_test.py`, `analyze_listening.py`) and Kaggle packing (`pack_for_kaggle.py`).
 - `kaggle/` — `run_on_kaggle.py`, the one-command Kaggle session (setup, training queue, evaluation).
 - `docs/` — Workflow review and improvement report (`denoising_workflow_report.pdf`) and the v1 vs v2 report (`v1_vs_v2_report.pdf`).
 - `data/manifests/` — Tracked utterance split lists (`train_ids.txt`, `val_ids.txt` and `test_ids.txt`).
