@@ -164,6 +164,72 @@ v1 and v2 differ in many ways at once (architecture, size, input, mask, training
 
 Runs are scheduled in priority order: the four 2x2 cells with seed 1, then E, then F–J, then seeds 2 and 3.
 
+### Results of the Controlled Experiments
+
+All 18 runs and the evaluation ran on Kaggle (Tesla T4, two Kaggle sessions). Every table, the statistics and the figures are in [`docs/results/`](docs/results/) (`all_tables.md` collects them; `.tex` versions are ready for the paper). All numbers below are on the 824-clip VoiceBank-DEMAND test set, which no run trained on.
+
+**The metric code reproduces the published noisy row exactly:** PESQ 1.97, CSIG 3.35, CBAK 2.44, COVL 2.63, SSNR 1.68, so our scores can be compared with published results.
+
+**Standard benchmark** (original test noise; 2x2 cells are mean ± std over 3 seeds, 20 epochs each):
+
+| System | PESQ | CSIG | CBAK | COVL | SSNR | STOI | SI-SDR |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Noisy input | 1.97 | 3.35 | 2.44 | 2.63 | 1.68 | 0.921 | 8.45 |
+| v1 (original checkpoint) | 2.66 | 3.28 | 3.33 | 2.95 | 10.29 | 0.935 | 19.20 |
+| v2 (original checkpoint, 60 epochs) | 3.09 | 4.46 | 3.64 | 3.81 | 10.45 | 0.953 | 19.55 |
+| A: v1 architecture + fixed pairs | 2.71 ± 0.02 | 3.95 ± 0.02 | 3.38 ± 0.01 | 3.33 ± 0.02 | 9.74 ± 0.05 | 0.938 | 18.69 ± 0.03 |
+| B: v1 architecture + remix/bursts | 2.75 ± 0.01 | 3.96 ± 0.01 | 3.39 ± 0.01 | 3.36 ± 0.01 | 9.65 ± 0.03 | 0.936 | 18.57 ± 0.02 |
+| C: v2 architecture + fixed pairs | 3.05 ± 0.01 | 4.45 ± 0.01 | 3.61 ± 0.00 | 3.77 ± 0.01 | 10.30 ± 0.05 | 0.952 | 19.39 ± 0.06 |
+| D: v2 architecture + remix/bursts | 3.05 ± 0.02 | 4.43 ± 0.02 | 3.61 ± 0.01 | 3.77 ± 0.02 | 10.20 ± 0.02 | 0.951 | 19.29 ± 0.02 |
+
+**2x2 under sudden noise** (0 dB SNR; burst = our synthetic bursts, ESC-50 = real sudden sounds no model trained on):
+
+| Cell | SI-SDR steady | SI-SDR burst | PESQ burst | SI-SDR ESC-50 | PESQ ESC-50 | Steady − burst gap |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| A: v1 architecture + fixed pairs | 14.43 | 6.08 | 1.36 | 4.80 | 1.26 | 8.35 dB |
+| B: v1 architecture + remix/bursts | 14.41 | 14.82 | 2.17 | 8.23 | 1.39 | −0.40 dB |
+| C: v2 architecture + fixed pairs | 15.63 | 7.31 | 1.50 | 6.82 | 1.42 | 8.32 dB |
+| D: v2 architecture + remix/bursts | 15.57 | 16.16 | 2.72 | 10.78 | 1.73 | −0.58 dB |
+
+![2x2 interaction](docs/results/fig_2x2.png)
+
+What the experiments show:
+
+1. **The architecture explains the gain on the standard benchmark; the training data does not change it.** Changing the architecture adds about +0.32 PESQ and +0.5 CSIG. Changing the data changes PESQ by +0.02 on average, and D vs C differs by −0.002 PESQ (paired Wilcoxon, not significant). So training with bursts costs nothing on standard noise.
+2. **The training data explains robustness to sudden noise.** At 0 dB burst noise, the data change adds +8.8 dB SI-SDR and +1.0 PESQ, against +1.3 dB and +0.35 from the architecture. Burst noise stops being harder than steady noise (the gap goes from 8.3 dB to about −0.5 dB). Ablation F (remix without bursts) loses 8.7 dB of the burst gain, so the bursts are what matter, not the remixing itself.
+3. **On real sudden sounds the two changes add up.** ESC-50 SI-SDR rises from 4.80 dB (A) to 10.78 dB (D). Each change helps on its own, and together they help more than the sum: +0.54 dB SI-SDR and +0.18 PESQ beyond adding the two. Bursts made in software carry over to real events the models never heard.
+4. **Size is not the reason.** v1's architecture widened to v2's size (E, 700,674 parameters) is still 0.26 PESQ and 2.2 dB ESC-50 SI-SDR behind D, and only +0.02 PESQ above the small v1 (B).
+5. **Ablations of the v2 recipe** (one seed each; the seed-to-seed spread is about ±0.02 PESQ, so only larger differences count):
+
+   | Removed from D | PESQ orig | SI-SDR burst 0 | SI-SDR ESC-50 0 | PESQ ESC-50 0 | Verdict |
+   | :--- | ---: | ---: | ---: | ---: | :--- |
+   | Bursts in the remix (F) | +0.02 | −8.69 | −3.77 | −0.29 | essential for sudden noise |
+   | Across-frequency GRU (I, 500k params) | −0.14 | −0.24 | −1.79 | −0.26 | the most useful architecture part |
+   | Asymmetric leftover-noise loss (J) | −0.02 | −0.16 | −0.31 | −0.02 | small effect on these scores |
+   | Input compression (G) | +0.01 | −0.02 | +0.24 | +0.01 | no measurable effect |
+   | Bounded mask → unbounded (H) | +0.06 | +0.09 | +0.59 | +0.03 | the bound slightly hurts |
+
+   The asymmetric loss targets the noise left in pauses, which these scores do not measure directly; its training logs show the effect there.
+6. **v1's low CSIG came mostly from its old training loss.** The original v1 scores CSIG 3.28, below the noisy input, meaning it distorted speech. Retrained with v2's loss (A), the same architecture reaches 3.95. Of the +1.18 CSIG gap between the original v1 and v2, about 0.67 comes from the loss and 0.50 from the architecture.
+7. **The comparison is stable.** The three seeds agree closely (PESQ std ≤ 0.02). Best epochs were 16–20, with at most +0.21 validation score gained over the last five epochs ([`training_summary.md`](docs/results/training_summary.md)). The original 60-epoch v2 scores slightly higher than D (3.09 vs 3.05 PESQ), so longer training helps a little but changes no ranking.
+
+![SNR sweep](docs/results/fig_snr_sweep.png)
+
+SNR sweep (200 test clips, −5 to 20 dB): D beats A on PESQ at every SNR, in steady and in burst noise. Under burst noise, A and v1 improve PESQ by only 0.00 to +0.14 over the noisy input, while D improves it by +1.19 to +1.60. Under steady noise the advantage narrows as the SNR rises (+0.38 PESQ at −5 dB, +0.17 at 20 dB), and on steady-noise SI-SDR A and D are level at 20 dB (24.7 dB).
+
+**Efficiency** (Kaggle: Tesla T4 and a 4-thread CPU; real-time factor = processing time ÷ audio length, on a 10 s clip):
+
+| Model | Parameters | GMAC per s of audio | RTF CPU | RTF GPU |
+| :--- | ---: | ---: | ---: | ---: |
+| v1 | 195,138 | 1.31 | 0.051 | 0.0033 |
+| v2 | 711,618 | 6.11 | 0.174 | 0.0095 |
+| v1 widened (E) | 700,674 | 4.61 | 0.107 | 0.0061 |
+| v2 without across-frequency GRU (I) | 500,034 | 4.48 | 0.127 | 0.0077 |
+
+Both models run far faster than real time even on a small CPU, but both are non-causal (bidirectional GRUs), so they suit offline files, not live calls.
+
+**Statistics.** [`stats.md`](docs/results/stats.md) gives every comparison with a paired Wilcoxon test over the 824 utterances, a bootstrap 95% confidence interval and Holm correction. These p-values cover variation between utterances, not training randomness; the seed spread above covers that, and the ablations have one seed each.
+
 ## Goals
 
 - **Cleaner speech:** Suppress unwanted background noise while preserving natural vocal clarity and timbre.

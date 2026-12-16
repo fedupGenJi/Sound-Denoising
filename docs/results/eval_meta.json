@@ -1,0 +1,29 @@
+{
+  "stoi": "pystoi",
+  "pesq": true,
+  "systems": {
+    "noisy": "None",
+    "v1": "checkpoints/best.pt",
+    "v2": "checkpoints_v2/best.pt",
+    "A_v1_static_s1": "runs/A_v1_static_s1/best.pt",
+    "A_v1_static_s2": "runs/A_v1_static_s2/best.pt",
+    "A_v1_static_s3": "runs/A_v1_static_s3/best.pt",
+    "B_v1_dynamic_s1": "runs/B_v1_dynamic_s1/best.pt",
+    "B_v1_dynamic_s2": "runs/B_v1_dynamic_s2/best.pt",
+    "B_v1_dynamic_s3": "runs/B_v1_dynamic_s3/best.pt",
+    "C_dpcrn_static_s1": "runs/C_dpcrn_static_s1/best.pt",
+    "C_dpcrn_static_s2": "runs/C_dpcrn_static_s2/best.pt",
+    "C_dpcrn_static_s3": "runs/C_dpcrn_static_s3/best.pt",
+    "D_dpcrn_dynamic_s1": "runs/D_dpcrn_dynamic_s1/best.pt",
+    "D_dpcrn_dynamic_s2": "runs/D_dpcrn_dynamic_s2/best.pt",
+    "D_dpcrn_dynamic_s3": "runs/D_dpcrn_dynamic_s3/best.pt",
+    "E_v1wide_dynamic_s1": "runs/E_v1wide_dynamic_s1/best.pt",
+    "F_no_bursts_s1": "runs/F_no_bursts_s1/best.pt",
+    "G_no_compress_s1": "runs/G_no_compress_s1/best.pt",
+    "H_unbounded_mask_s1": "runs/H_unbounded_mask_s1/best.pt",
+    "I_time_only_rnn_s1": "runs/I_time_only_rnn_s1/best.pt",
+    "J_no_asym_loss_s1": "runs/J_no_asym_loss_s1/best.pt"
+  },
+  "torch": "2.11.0+cu130",
+  "device": "Tesla T4"
+}

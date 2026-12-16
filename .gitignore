@@ -51,3 +51,6 @@ runs/
 eval/per_utt/
 listening_test/
 kaggle_upload.zip
+
+# Kaggle results (checkpoints and per-utterance scores; summary tables are in docs/results/)
+kaggle_results/
