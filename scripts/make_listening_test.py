@@ -4,7 +4,7 @@
 
 Each item is one clip in several versions (noisy, v1, v2 and, where it exists, the clean reference). Every
 stimulus gets a random file name, all are normalised to the same loudness, and the page plays them in a
-different random order for each rater. Raters score each stimulus on two 1-5 scales (overall quality,
+different random order for each rater (fixed per browser; answers are kept in the browser as they go). Raters score each stimulus on two 1-5 scales (overall quality,
 background noise intrusiveness) and download their answers as a CSV. key.csv maps file names to
 system/condition: do not share it. Analyse with scripts/analyze_listening.py.
 """
@@ -39,32 +39,45 @@ PAGE = """<!DOCTYPE html>
 <h1>Listening test: speech with background noise</h1>
 <p>Please use headphones in a quiet room and set a comfortable volume on the first clip, then keep it fixed.
 Listen to each clip fully. There are no right answers; rate what you hear.</p>
-<p><label>Your name or initials: <input id="rater" required></label></p>
+<p><label>Your name or initials: <input id="rater" autocomplete="off"></label></p>
 <p class="muted">Overall quality: 1 Bad, 2 Poor, 3 Fair, 4 Good, 5 Excellent.<br>
-Background noise: 1 Very intrusive, 2 Somewhat intrusive, 3 Noticeable but not intrusive, 4 Slightly noticeable, 5 Not noticeable.</p>
+Background noise: 1 Very intrusive, 2 Somewhat intrusive, 3 Noticeable but not intrusive, 4 Slightly noticeable, 5 Not noticeable.<br>
+<span id="keepnote">Your answers are kept in this browser as you go, so you can take a break or reload the page.</span></p>
+<p id="progress" class="muted"></p>
 <form id="f"></form>
 <p><button id="save" type="button">Download my answers</button><span id="status" role="status"></span></p>
 <script>
 const STIMULI = __STIMULI__;
+const KEY='lt_' + __TEST_ID__;
+// answers survive reloads where the browser allows storage; otherwise the page still works, without that
+const store=(()=>{try{const t='__t';localStorage.setItem(t,t);localStorage.removeItem(t);return localStorage}catch(e){return null}})();
+const state=store?JSON.parse(store.getItem(KEY)||'{}'):{};
+state.answers=state.answers||{};
+if(!state.seed){state.seed=Math.random().toString(36).slice(2)}
+function persist(){if(store)store.setItem(KEY,JSON.stringify(state))}
 function rng(seed){let s=0;for(const c of seed)s=(s*31+c.charCodeAt(0))>>>0;return()=>{s=(s*1664525+1013904223)>>>0;return s/4294967296}}
-function render(){
-  const name=document.getElementById('rater').value.trim()||'anon';const r=rng(name);const order=[...STIMULI];
-  for(let i=order.length-1;i>0;i--){const j=Math.floor(r()*(i+1));[order[i],order[j]]=[order[j],order[i]]}
-  const f=document.getElementById('f');f.innerHTML='';
-  order.forEach((id,k)=>{const d=document.createElement('div');d.className='item';
-    const scale=(q,lab)=>`<fieldset><legend>${lab}</legend>`+[1,2,3,4,5].map(v=>`<label><input type="radio" name="${id}_${q}" value="${v}"> ${v}</label>`).join('')+'</fieldset>';
-    d.innerHTML=`<p><strong>Clip ${k+1} of ${order.length}</strong></p><audio controls preload="none" src="stimuli/${id}.wav"></audio>`+scale('ovrl','Overall quality')+scale('bak','Background noise');
-    f.appendChild(d)});
-}
-document.getElementById('rater').addEventListener('change',render);render();
+const order=[...STIMULI];const r=rng(state.seed);
+for(let i=order.length-1;i>0;i--){const j=Math.floor(r()*(i+1));[order[i],order[j]]=[order[j],order[i]]}
+const done=()=>STIMULI.filter(id=>state.answers[id+'_ovrl']&&state.answers[id+'_bak']).length;
+function progress(){document.getElementById('progress').textContent=`${done()} of ${STIMULI.length} clips rated`}
+const f=document.getElementById('f');
+order.forEach((id,k)=>{const d=document.createElement('div');d.className='item';
+  const scale=(q,lab)=>`<fieldset><legend>${lab}</legend>`+[1,2,3,4,5].map(v=>`<label><input type="radio" name="${id}_${q}" value="${v}"${state.answers[id+'_'+q]==v?' checked':''}> ${v}</label>`).join('')+'</fieldset>';
+  d.innerHTML=`<p><strong>Clip ${k+1} of ${order.length}</strong></p><audio controls preload="none" src="stimuli/${id}.wav"></audio>`+scale('ovrl','Overall quality')+scale('bak','Background noise');
+  f.appendChild(d)});
+f.addEventListener('change',e=>{if(e.target.type==='radio'){state.answers[e.target.name]=e.target.value;persist();progress()}});
+const rater=document.getElementById('rater');rater.value=state.rater||'';
+rater.addEventListener('input',()=>{state.rater=rater.value.trim();persist()});
+if(!store)document.getElementById('keepnote').textContent='This browser does not allow saving progress: please finish in one sitting and do not reload the page.';
+persist();progress();
 document.getElementById('save').addEventListener('click',()=>{
-  const name=document.getElementById('rater').value.trim();const st=document.getElementById('status');
-  if(!name){st.textContent='Please enter your name or initials first.';return}
-  const rows=['rater,stimulus,ovrl,bak'];let missing=0;
-  STIMULI.forEach(id=>{const g=q=>{const e=document.querySelector(`input[name="${id}_${q}"]:checked`);return e?e.value:''};
-    const o=g('ovrl'),b=g('bak');if(!o||!b)missing++;rows.push([name,id,o,b].join(','))});
+  const name=rater.value.trim();const st=document.getElementById('status');
+  if(!name){st.textContent='Please enter your name or initials first.';rater.focus();return}
+  const rows=['rater,stimulus,position,ovrl,bak'];
+  STIMULI.forEach(id=>rows.push([name.replace(/,/g,' '),id,order.indexOf(id)+1,state.answers[id+'_ovrl']||'',state.answers[id+'_bak']||''].join(',')));
   const blob=new Blob([rows.join('\\n')],{type:'text/csv'});const a=document.createElement('a');
   a.href=URL.createObjectURL(blob);a.download=`ratings_${name.replace(/[^a-z0-9]/gi,'_')}.csv`;a.click();
+  const missing=STIMULI.length-done();
   st.textContent=missing?`Saved, but ${missing} clips are not fully rated.`:'Saved. Please send the downloaded file back.';
 });
 </script></body></html>
@@ -140,7 +153,8 @@ def main():
             sf.write(a.out / "stimuli" / f"{sid}.wav", normalise(y), 16000, subtype="PCM_16")
             key.append({"stimulus": sid, "system": system, "condition": it["cond"], "item": it["utt"]})
             stim.append(sid)
-    (a.out / "index.html").write_text(PAGE.replace("__STIMULI__", json.dumps(stim)), encoding="utf-8")
+    page = PAGE.replace("__STIMULI__", json.dumps(stim)).replace("__TEST_ID__", json.dumps(secrets.token_hex(3)))
+    (a.out / "index.html").write_text(page, encoding="utf-8")
     with (a.out / "key.csv").open("w", newline="") as f:
         w = csv.DictWriter(f, fieldnames=list(key[0]))
         w.writeheader()

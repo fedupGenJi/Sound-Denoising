@@ -4,6 +4,9 @@
 
 Reports MOS (overall quality) and BAK (background noise) per system and condition with 95% confidence
 intervals (t-distribution over all ratings), and paired Wilcoxon tests of v2 vs v1 on per-stimulus-pair means.
+
+Rater screening (as in ITU-T P.808): a rater whose clean references do not score higher on average than the
+unprocessed noisy clips was probably not listening carefully, and is left out unless --keep-all is given.
 """
 from __future__ import annotations
 
@@ -33,6 +36,7 @@ def main():
     p.add_argument("--key", type=Path, default=Path("listening_test/key.csv"))
     p.add_argument("--ratings", nargs="+", required=True)
     p.add_argument("--out", type=Path, default=Path("listening_test/results.md"))
+    p.add_argument("--keep-all", action="store_true", help="do not drop raters who fail the clean > noisy check")
     a = p.parse_args()
     key = {r["stimulus"]: r for r in csv.DictReader(a.key.open())}
     files = [f for pat in a.ratings for f in glob.glob(pat)]
@@ -41,6 +45,18 @@ def main():
         for r in csv.DictReader(open(f, encoding="utf-8")):
             if r["stimulus"] in key and r["ovrl"] and r["bak"]:
                 ratings.append({**key[r["stimulus"]], "rater": r["rater"], "ovrl": float(r["ovrl"]), "bak": float(r["bak"])})
+    screen = ["", "| Rater | Rated | Clean − noisy (overall) | Kept |", "|---|---|---|---|"]
+    dropped = set()
+    for rater in sorted({r["rater"] for r in ratings}):
+        mine = [r for r in ratings if r["rater"] == rater]
+        c = [r["ovrl"] for r in mine if r["system"] == "clean"]
+        n = [r["ovrl"] for r in mine if r["system"] == "noisy"]
+        gap = np.mean(c) - np.mean(n) if c and n else np.nan
+        keep = a.keep_all or not (gap <= 0)
+        if not keep:
+            dropped.add(rater)
+        screen.append(f"| {rater} | {len(mine)} | {gap:+.2f} | {'yes' if keep else 'no'} |")
+    ratings = [r for r in ratings if r["rater"] not in dropped]
     raters = sorted({r["rater"] for r in ratings})
     systems = sorted({r["system"] for r in ratings}, key=lambda s: ["noisy", "v1", "v2", "clean"].index(s) if s in ["noisy", "v1", "v2", "clean"] else 9)
     conds = sorted({r["condition"] for r in ratings})
@@ -64,6 +80,7 @@ def main():
                 x, y = np.array(d).T
                 pv = wilcoxon(x, y).pvalue if np.any(x != y) else 1.0
                 md.append(f"| {scale} | {np.mean(x - y):+.2f} | {pv:.1e} | {len(d)} |")
+    md += ["", "Rater screening (a rater is dropped if clean references do not outscore the noisy clips):"] + screen
     a.out.write_text("\n".join(md) + "\n", encoding="utf-8")
     print("\n".join(md))
 
