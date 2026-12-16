@@ -6,12 +6,53 @@ A collaborative deep learning project focused on removing background noise from 
 
 Real-world recordings frequently suffer from ambient noise, chatter, traffic, and room acoustics that degrade intelligibility and listening quality. This project develops a neural audio denoising solution using paired clean and noisy speech data from the **VoiceBank-DEMAND** dataset.
 
-## Dataset & Verification Results
+## Dataset
 
-This project uses the **VoiceBank-DEMAND** dataset via Kaggle:
-[VoiceBank-DEMAND on Kaggle](https://www.kaggle.com/datasets/jiangwq666/voicebank-demand)
+### VoiceBank-DEMAND
 
-Audio files are resampled to **16 kHz** for training and evaluation (`data_16k/`, kept out of version control). Integrity and round-trip checks on the dataset splits produced the following results:
+The project uses **VoiceBank-DEMAND** (Valentini-Botinhao et al., 2016), the standard benchmark for speech denoising, downloaded from [Kaggle](https://www.kaggle.com/datasets/jiangwq666/voicebank-demand). It pairs clean read English sentences from the VoiceBank corpus (VCTK speakers) with the same sentences mixed with recorded noise.
+
+| | Training set | Test set |
+| :--- | :--- | :--- |
+| **Speakers** | 28 (14 female, 14 male) | 2 unseen speakers: p232 (male), p257 (female) |
+| **Utterances** | 11,572 | 824 |
+| **Noise** | 10 types: 8 recordings from the DEMAND database plus artificial speech-shaped noise and babble | 5 other DEMAND recordings, none used in training: living room, office, bus, café, public square |
+| **SNRs** | 15, 10, 5 and 0 dB | 17.5, 12.5, 7.5 and 2.5 dB |
+| **Clip length** | 1.1–15.1 s, median 2.7 s (9.4 hours in total) | 1.2–9.8 s, median 2.3 s (0.6 hours) |
+
+The files come at 48 kHz mono. `scripts/resample_16k.py` converts everything once to **16 kHz** mono (`data_16k/`, kept out of Git), the rate used throughout. Each noisy file is time-aligned with its clean file, so `noisy − clean` is that clip's noise track; v2's training remix and the steady/burst test conditions both use this.
+
+### Our Splits
+
+The split lists are tracked in `data/manifests/`. Splitting by speaker means no voice is shared between training, validation and test.
+
+| Split | File | Speakers | Utterances | Used for |
+| :--- | :--- | :--- | ---: | :--- |
+| Train | `train_ids.txt` | 26 (p228 … p287) | 10,830 | Training every model (v1, v2 and all 18 experiment runs) |
+| Validation | `val_ids.txt` | 2 held-out training speakers: p226, p227 | 742 | Choosing `best.pt` for v2 and the experiment runs (150 utterances × original, steady 5 dB and burst 5 dB noise) |
+| Test | `test_ids.txt` | p232, p257 | 824 | Final evaluation only. The exception is v1's original `best.pt`, which the old `src/train.py` chose on this set |
+
+### How the Training Data Is Used
+
+- **Fixed pairs (v1, and cells A/C of the 2×2):** each step takes a random 2 s crop of an original noisy/clean pair. The model only ever sees the 10 training noises at the 4 training SNRs.
+- **Remix with bursts (v2, and cells B/D):** `DynamicMixDataset` (`src/dataset.py`) builds new mixtures every epoch. 30% of clips are the original pair. The other 70% pair the clean speech with the noise track of another random training utterance, at a random SNR from −5 to 15 dB. Half of those remixes pass the noise through `src/noise_aug.py`, which turns it into bursts, level swings, clicks or a mid-clip noise switch. Every clip then gets a random gain from −10 to +6 dB. Only training-set noise is used.
+
+### Evaluation Sets
+
+All are built from the 824 test utterances, so both speakers and noise types are unseen. Mixtures are deterministic (fixed seeds), so every model gets identical inputs.
+
+| Set | How it is made | Size |
+| :--- | :--- | :--- |
+| **Original noise** | The dataset's own noisy test files (the standard benchmark) | 824 |
+| **Steady noise, 0 and 5 dB** | Clean test speech + the unchanged noise track of a different test utterance, rescaled to the SNR | 824 per SNR |
+| **Burst noise, 0 and 5 dB** | The same speech and the same noise track, turned into bursts and clicks, at the same overall SNR. Only the timing of the noise differs from the steady condition | 824 per SNR |
+| **ESC-50 real sudden sounds, 0 and 5 dB** | `scripts/build_esc50_set.py`: test speech + 1–3 real events from 12 ESC-50 categories (dog, rooster, door knock, mouse click, keyboard typing, creaking door, can opening, clock alarm, glass breaking, car horn, footsteps, fireworks). No model trains on ESC-50 (Piczak 2015, CC BY-NC 3.0) | 824 per SNR |
+| **SNR sweep** | Steady and burst noise at −5, 0, 5, 10, 15 and 20 dB | 200 per condition |
+| **Own recordings** (`testaudio/`) | `const_noise.wav` (steady background) and `nonconst_noise.wav` (noise that changes and bursts), 21–22 s at 48 kHz. No aligned clean reference, so they are judged with DNSMOS, spectrograms and level measurements | 2 |
+
+### Verification
+
+Integrity and round-trip checks on the dataset splits produced the following results:
 
 | Split | Utterances Checked | Missing Files | SR / Length Mismatches | Bad Signals | STFT/CRM/iSTFT Smoke Test MSE |
 | :--- | :---: | :---: | :---: | :---: | :---: |
@@ -29,6 +70,61 @@ Audio files are resampled to **16 kHz** for training and evaluation (`data_16k/`
   - `clamp_10.0`: `4.191e-04`
   - `tanh_inv`: `4.175e-04`
   - `tanh_direct`: `4.203e-04`
+
+## Model Architectures
+
+Both models are **mask-based** speech enhancers working on the short-time Fourier transform (STFT). The noisy audio is turned into a spectrogram (512-sample Hann window = 32 ms, hop 128 = 8 ms, giving 257 frequency bins per frame). The network predicts a complex mask, the mask is multiplied with the noisy spectrogram, and the inverse STFT gives the clean waveform. Both are U-Nets: convolutions shrink the frequency axis (never time), recurrent layers in the middle look at context, and a decoder with skip connections grows it back. Both are **non-causal**: their bidirectional GRUs look at the whole clip, past and future, so they suit files rather than live audio.
+
+Shapes below are channels × frequency bins × frames (T frames = 125 per second of audio).
+
+### v1: `CompactNonCausalCRNUNet` (`src/model.py`, 195,138 parameters)
+
+| Stage | Layers | Output | Parameters |
+| :--- | :--- | :--- | ---: |
+| Input | Real and imaginary parts of the noisy STFT, unscaled | 2 × 257 × T | |
+| Encoder 1 | Conv 3×3 → BatchNorm → ELU, then the same with stride 2 along frequency | 16 × 129 × T | 2,656 |
+| Encoder 2 | Same pattern | 32 × 65 × T | 13,952 |
+| Encoder 3 | Same pattern | 64 × 33 × T | 55,552 |
+| Bottleneck | One BiGRU (64 units each way) runs across time, separately in each of the 33 bands; 1×1 conv back to 64 channels, added to its input | 64 × 33 × T | 58,176 |
+| Decoder 3 | Transposed conv (upsamples frequency) → BatchNorm → ELU, resized to the skip's size, concatenated with Encoder 3's output, Conv 3×3 | 32 × 33 × T | 46,208 |
+| Decoder 2 | Same, with Encoder 2's output | 16 × 65 × T | 11,584 |
+| Decoder 1 | Same, with Encoder 1's output | 16 × 129 × T | 6,976 |
+| Mask | 1×1 conv → 2 channels, then bilinear interpolation from 129 to 257 bins | 2 × 257 × T | 34 |
+| Output | Unbounded complex ratio mask × noisy STFT → inverse STFT | waveform | |
+
+The first decoder stage upsamples to 66 bins and is resized straight back to 33 to match its skip connection, so the decoder ends at 129 bins and the mask is interpolated to full resolution. v1 is trained on mask targets clipped to ±10, and the STFT and inverse STFT are done outside the network.
+
+### v2: `DPCRN` (`src/model_v2.py`, 711,618 parameters)
+
+| Stage | Layers | Output | Parameters |
+| :--- | :--- | :--- | ---: |
+| Input | Power-law compressed STFT: \|X\|^0.3 with the noisy phase (real and imaginary parts) plus the compressed magnitude \|X\|^0.3 | 3 × 257 × T | |
+| Stem | 2 × (Conv 3×3 → BatchNorm → PReLU), full resolution | 32 × 257 × T | 10,272 |
+| Encoder 1 | Conv 3×3 with stride 2 along frequency, then Conv 3×3 (each → BatchNorm → PReLU) | 32 × 129 × T | 18,624 |
+| Encoder 2 | Same pattern | 48 × 65 × T | 34,848 |
+| Encoder 3 | Same pattern | 64 × 33 × T | 64,896 |
+| Dual-path block × 2 | **Across frequency:** a BiGRU (96 units each way) runs over the 33 bands inside each frame → Linear → LayerNorm, added to the input. **Across time:** a BiGRU (96 units) runs over the frames inside each band → Linear → LayerNorm, added to the input | 64 × 33 × T | 423,168 |
+| Decoder 3 | Concatenate Encoder 3's output, Conv 3×3, transposed conv (upsamples frequency) | 48 × 65 × T | 76,320 |
+| Decoder 2 | Same, with Encoder 2's output | 32 × 129 × T | 37,056 |
+| Decoder 1 | Same, with Encoder 1's output | 32 × 257 × T | 27,840 |
+| Decoder 0 | Concatenate the stem's output, Conv 3×3 (no upsampling) | 32 × 257 × T | 18,528 |
+| Mask | 1×1 conv → 2 channels (real, imaginary) at all 257 bins | 2 × 257 × T | 66 |
+| Output | Bounded complex mask: magnitude squashed to tanh(\|m\|) ≤ 1, phase free; mask × noisy STFT → inverse STFT | waveform | |
+
+The dual-path blocks hold 59% of v2's parameters. v2 takes and returns waveforms (the STFT is inside the network), and its GRUs always run in 32-bit floats, even under mixed precision.
+
+### What Differs, and Whether It Mattered
+
+The controlled experiments (see [Results of the Controlled Experiments](#results-of-the-controlled-experiments)) tested most of these differences one at a time:
+
+| Design choice | v1 | v2 | Effect when removed from v2 |
+| :--- | :--- | :--- | :--- |
+| Recurrence | Time only, per band | Across frequency per frame **and** across time per band | Across-frequency GRU removed: −0.14 PESQ, −1.8 dB SI-SDR on real sudden sounds. **The most useful architecture part** |
+| Size | 195k parameters | 712k parameters | v1 widened to 701k gains only +0.02 PESQ. **Size is not the reason** |
+| Input scaling | Raw STFT | Compressed, \|X\|^0.3 | No measurable effect |
+| Mask range | Unbounded | Bounded, \|M\| ≤ 1 | Unbounded is slightly better (+0.06 PESQ) |
+| Mask resolution | 129 bins, interpolated | All 257 bins | Not tested on its own |
+| Activations and normalisation | ELU, BatchNorm | PReLU, BatchNorm; LayerNorm in the GRU blocks | Not tested on its own |
 
 ## Model & Training Results
 
