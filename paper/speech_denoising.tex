@@ -1,0 +1,455 @@
+\documentclass[conference]{IEEEtran}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{array}
+\usepackage{caption}
+\usepackage{cite}
+\usepackage{hyperref}
+\captionsetup{font=small}
+
+\title{Evaluating Noise Transition Augmentation for\\
+Speech Denoising}
+
+\author{
+\IEEEauthorblockN{Rujan Dhamala, Aarju Taujale, and Aakash Thakur}
+\IEEEauthorblockA{Department of Computer Science and Engineering\\
+Kathmandu University, Nepal}
+}
+\begin{document}
+\maketitle
+
+\begin{abstract}
+We evaluate noise-transition augmentation — dynamic remixing that exposes a denoiser to bursts, clicks, level swings, and noise switches — for speech denoising under non-stationary noise. We compare two systems, v1 (CompactNonCausalCRNUNet, 195{,}138 parameters) and v2 (DPCRN, 711{,}618 parameters), under two training regimes: constant (const, fixed VoiceBank pairs) and non-constant (nonconst, dynamic remixing with bursts, clicks, level swings, and noise switches). We separate the effects of architecture and training data with a controlled $2\times 2$ experiment (20 epochs per run, three seeds per cell), a capacity control (v1 widened to 700{,}674 parameters), and five single-change ablations of the v2 recipe. On 200 test utterances with unseen speakers and noise types, burst noise at 0 dB SNR gives 6.29 dB SI-SDR for v1 and 16.88 dB for v2, with v1 losing 8.4 dB when the same noise turns from steady to bursty while v2 gains 0.9 dB. On the original-noise condition of the same 200-clip benchmark, v1 scores 19.89 dB SI-SDR and v2 scores 20.42 dB (the full 824-clip standard benchmark gives 19.20/19.55 dB, Table~\ref{tab:stdmetrics}). In the controlled $2\times 2$ on the 824-clip VoiceBank-DEMAND test set, training data accounts for most of the burst gain: switching from const to nonconst lifts burst-noise SI-SDR at 0 dB from 6.08 to 14.82 dB for the v1 architecture and from 7.31 to 16.16 dB for DPCRN. The DPCRN architecture adds $\sim$1.28 dB on bursts and delivers substantially higher quality on original noise (PESQ 3.05 vs.\ 2.71 under const), while widening v1 to $\sim$701k parameters does not close the gap. In the single-seed ablations, removing the non-stationary transforms from the nonconst remix costs 8.69 dB on burst noise, and removing the across-frequency GRU costs 0.24 dB on bursts and 1.79 dB on unseen ESC-50 sounds, whereas removing input compression has no measurable effect and an unbounded mask scores slightly higher. On unseen ESC-50 sudden sounds, the same burst training still adds 3.69 dB SI-SDR on average (+3.43 dB for the v1 architecture, +3.96 dB for DPCRN), so the gain is not purely in-domain. Most mixtures are synthetic, but real-recording evidence covers three recordings (Section~VII).
+\end{abstract}
+
+\begin{IEEEkeywords}
+speech denoising, non-stationary noise, noise transitions, data augmentation, DPCRN, SI-SDR, STOI
+\end{IEEEkeywords}
+
+\section{Introduction}
+Speech denoising reduces background disturbance while preserving vocal clarity and intelligibility. In everyday recordings, background noise rarely stays constant: bursts, clicks, level swings, and abrupt noise switches occur during speech. Compact convolutional and recurrent models suit resource-constrained settings because they are small and fast to run.
+
+Most denoising datasets pair each utterance with a single noise source that persists across the clip. A model trained this way sees noise that is largely steady within a short training crop and never changes mid-utterance. We observed that our first model, v1, suppressed steady background noise well but let sudden, non-constant noise through, degrading speech clarity.
+
+This paper examines that failure and a second model, v2, designed and trained to handle non-stationary noise. Specifically, we (i) quantify how much speech quality v1 loses when only the timing of the noise changes, holding speech, noise recording, and SNR fixed; (ii) determine whether v2 eliminates that loss and what trade-offs appear on steady or original noise; (iii) isolate which of v2's changes drives the gains---architecture, parameter capacity, nonconst remix/burst training data, or specific design choices; and (iv) characterize both models on real recordings, across SNRs, and on unseen sudden environmental sounds.
+
+Our contributions are:
+\begin{itemize}
+\item A burst-noise benchmark holding speech, recorded noise, and SNR constant while changing only noise timing.
+\item A comparison of v1 and v2 on 200 test utterances and 150 held-out-speaker utterances, plus analysis of three real recordings (\texttt{clean.wav}, \texttt{const\_noise.wav} and \texttt{nonconst\_noise.wav}) with all 20 models.
+\item A controlled $2\times 2$ experiment (v1 vs.\ v2 $\times$ const vs.\ nonconst, 20 epochs each, three seeds per cell), a capacity control (v1 widened to 700{,}674 parameters), and five single-change ablations evaluated on all 824 VoiceBank-DEMAND test clips, across SNRs ($-5$ to 20 dB), and on unseen ESC-50 sounds, with paired statistical tests.
+\item Efficiency and reliability measurements on CPU and GPU, alongside a design for follow-up noise-transition experiments.
+\end{itemize}
+
+\section{Related Work}
+Prior work has addressed speech enhancement under non-stationary and changing acoustic conditions along four main lines:
+\begin{itemize}
+\item \textbf{Dynamic-noise training and data augmentation.} Xu et al.~\cite{xu2014} combined diverse-noise training with explicit dynamic noise estimation to improve enhancement across successive noise types. In large-scale benchmarks such as the Deep Noise Suppression (DNS) Challenge~\cite{reddy2020}, on-the-fly dynamic mixing---randomly pairing speech and noise segments across varying SNRs~\cite{alex2023}---has become standard practice to prevent overfitting to fixed training pairs. However, standard dynamic mixing primarily randomizes clip-level pairings and overall SNR rather than isolating the effect of abrupt mid-utterance temporal transitions (such as gated bursts, clicks, level swings, and noise switches) from stationary remixing.
+\item \textbf{Convolutional and dual-path enhancement architectures.} Park and Lee~\cite{park2017} introduced a fully convolutional encoder--decoder architecture for reconstructing clean speech spectra, and Tan and Wang~\cite{tan2018crn} extended this to a convolutional recurrent network (CRN); v1 belongs to the latter family. To better capture both intra-frame spectral structure and long-range temporal context, Le et al.~\cite{le2021} proposed the Dual-Path Convolution Recurrent Network (DPCRN), alternating recurrent layers across frequency and time within a CRN bottleneck. Later variants extend DPCRN with multi-scale attention and asymmetric dual-path blocks, but for acoustic echo cancellation rather than noise suppression~\cite{ni2024}, and related ResUNet-style designs decouple magnitude and phase estimation~\cite{kong2021}.
+\item \textbf{Dataset mismatch and out-of-domain generalization.} Models trained on pre-mixed corpora such as VoiceBank-DEMAND~\cite{valentini2017,thiemann2013} see noise that is largely steady within a training crop; in our own experiments (Section~VI-C), such a model loses 8.4 dB SI-SDR when the same noise only turns bursty. This motivates training with transient events and testing on unseen environmental sounds. Yet cross-dataset comparisons typically change the architecture, training corpus, and loss function simultaneously, confounding which factor drives robustness.
+\item \textbf{Lightweight deployment-time adaptation.} Cheng and Liu~\cite{cheng2026} studied lightweight adaptation of enhancement models across changing environments. Rather than adapting weights after deployment, we evaluate training-time exposure to non-constant noise transitions paired with dual-path frequency--time modeling using fixed weights at inference.
+\end{itemize}
+This study does not claim algorithmic novelty beyond these foundations; instead, it provides a controlled empirical attribution of architectural inductive bias, parameter capacity, and mid-utterance noise-transition augmentation under matched-SNR non-stationary noise.
+
+\section{Models}
+Both v1 and v2 are mask-based denoisers using bidirectional recurrent layers to process full utterances offline.
+
+\begin{table*}[!t]
+\centering
+\scriptsize
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{2.1cm} >{\raggedright\arraybackslash}X >{\raggedright\arraybackslash}X@{}}
+\toprule
+Component & v1: CompactNonCausalCRNUNet & v2: DPCRN \\
+\midrule
+Parameters & 195{,}138 & 711{,}618 \\
+Input & Raw STFT real and imaginary components & Power-law compressed STFT: $|X|^{0.3}$ real, imaginary, and magnitude \\
+Encoder & 3 stages (16, 32, 64 channels), frequency bins $257 \to 33$ & Full-resolution stem (32 channels) + 3 stages (32, 48, 64 channels), frequency bins $257 \to 33$ \\
+Bottleneck & One BiGRU across time per frequency band & Two dual-path blocks: BiGRU across frequency within each frame, then BiGRU across time within each band \\
+Mask resolution & Predicted at 129 bins, interpolated to 257 & Predicted at all 257 bins \\
+Mask range & Unbounded (can amplify) & Bounded complex mask with $|M| \le 1$ (attenuative only) \\
+Interface & STFT in, complex mask out (STFT/iSTFT external) & Waveform in, waveform out (STFT/iSTFT internal) \\
+\bottomrule
+\end{tabularx}
+\caption{Architecture summary for v1 and v2. The STFT/iSTFT front- and back-ends shown for v2 in Fig.~\ref{fig:arch} are internal to the model.}
+\label{tab:arch}
+\end{table*}
+
+\begin{figure*}[!t]
+\centering
+\IfFileExists{fig_architecture.pdf}{\includegraphics[width=\textwidth]{fig_architecture.pdf}}{\fbox{\parbox{0.9\textwidth}{\centering Placeholder: fig\_architecture.pdf not found.}}}
+\caption{Architecture comparison. (a) v1 (CompactNonCausalCRNUNet, 195{,}138 parameters): raw STFT input, one BiGRU across time per band, 129-bin mask interpolated to 257, unbounded. (b) v2 (DPCRN, 711{,}618 parameters): compressed STFT input ($|X|^{0.3}$), full-resolution stem, two dual-path blocks, full-resolution bounded mask ($|M|\le 1$). The STFT/iSTFT front- and back-ends shown in (b) are internal to the model. (c) What the recurrent layers see: v1 runs along time within each band; v2 runs along frequency within each frame, then along time within each band.}
+\label{fig:arch}
+\end{figure*}
+
+\subsection{Design Hypotheses for v2}
+Before running controlled ablations, we formulated four design expectations for v2's changes:
+\begin{itemize}
+\item \textbf{Compressed input:} A power-law exponent of $0.3$ compresses large dynamic swings (e.g., a 20 dB burst jump maps to roughly 6 dB), preventing loud bursts from overwhelming quiet speech.
+\item \textbf{Dual-path bottleneck:} Applying a BiGRU across frequency within each frame captures cross-band burst structure simultaneously, whereas a per-band time BiGRU only tracks each band over time.
+\item \textbf{Full-resolution, bounded mask:} Predicting all 257 bins avoids interpolation blurring across narrow frequency features, and bounding $|M| \le 1$ prevents amplifying noisy frames.
+\item \textbf{Training data and loss:} Dynamic remixing with bursts, clicks, level swings, and noise switches exposes the model to non-stationary transitions, while asymmetric loss penalizes leftover noise.
+\end{itemize}
+
+\section{Training}
+All controlled runs are trained for 20 epochs each across the two architectures (v1 and v2) and two training regimes (const vs.\ nonconst), together with a capacity control (E) and five single-factor ablations (F--J).
+
+\textbf{Controlled runs (20 epochs each)}
+\begin{itemize}
+\item Cell A (v1 + const, 3 seeds): Fixed VoiceBank pairs without remixing or gain augmentation; best validation mean SI-SDR 12.96--13.02 dB (best epochs 17--20).
+\item Cell B (v1 + nonconst, 3 seeds): Dynamic remixing; about 35\% of training clips carry non-stationary noise (30\% original pairs; 70\% remixed at $-5$ to $15$~dB SNR; half of the remixes receive 1--3 of bursts, clicks, level swings, or noise switches; every clip gets a $-10$ to $+6$~dB gain); best validation mean SI-SDR 14.60--14.66 dB (best epochs 18--20).
+\item Cell C (v2 + const, 3 seeds): DPCRN on fixed VoiceBank pairs; best validation mean SI-SDR 14.33--14.39 dB (best epochs 18--20).
+\item Cell D (v2 + nonconst, 3 seeds): Full v2 recipe (DPCRN + dynamic remix/bursts); best validation mean SI-SDR 16.07--16.15 dB (best epochs 19--20).
+\item Capacity control and ablations (20 epochs, 1 seed each): E (v1 widened to 700{,}674 parameters + nonconst, best 15.04 dB at epoch 19), F (remix without any non-stationary transform: no bursts, clicks, level swings or switches; 14.19 dB at epoch 16), G (no input compression, 16.13 dB at epoch 19), H (unbounded mask, 16.20 dB at epoch 18), I (time-only RNN without across-frequency GRU, 500{,}034 parameters, 15.94 dB at epoch 20), and J (no asymmetric loss, 15.93 dB at epoch 19).
+\end{itemize}
+
+\textbf{Shared training recipe and checkpoint selection}
+\begin{itemize}
+\item All 18 controlled runs use src/train\_v2.py with the same AdamW optimizer, warm-up plus cosine learning-rate schedule, batching, and validation set (p226 and p227), sharing the same loss formulation except for ablation J.
+\item Checkpoints (best.pt) are selected solely by highest mean SI-SDR across original, steady, and burst conditions on the first 150 of 742 validation clips (speakers p226 and p227, at 5~dB), never on the test set.
+\item Across the 20-epoch controlled runs, best epochs fall between 16 and 20 with at most $+0.21$ dB change over the final five epochs, indicating near-convergence under the 20-epoch schedule while leaving slight room for longer training.
+\end{itemize}
+
+\textbf{Original (pre-study) checkpoints}
+\begin{itemize}
+\item In addition to the 20-epoch controlled runs, Sections~VI-A to VI-E also reference earlier original checkpoints (v1 (original) trained for 40 epochs with mask L1 $+ 10\times$ waveform L1 and checkpoint selection on the test set; v2 (original) trained for 60 epochs with the v2 loss). Because those original runs differ in epoch count and/or selection split, attribution of individual factors relies on the 20-epoch controlled runs (A--J).
+\end{itemize}
+
+\begin{table}[!t]
+\centering
+\scriptsize
+\begin{tabular}{@{}lccc@{}}
+\toprule
+Run & Best epoch & Best score & Change over the last 5 epochs (dB) \\
+\midrule
+A\_v1\_static\_s1 & 20/20 & 12.98 & $+0.21$ \\
+A\_v1\_static\_s2 & 18/20 & 13.02 & $-$0.01 \\
+A\_v1\_static\_s3 & 17/20 & 12.96 & $+0.08$ \\
+B\_v1\_dynamic\_s1 & 18/20 & 14.65 & $+0.08$ \\
+B\_v1\_dynamic\_s2 & 18/20 & 14.66 & $+0.07$ \\
+B\_v1\_dynamic\_s3 & 20/20 & 14.60 & $+0.09$ \\
+C\_dpcrn\_static\_s1 & 20/20 & 14.33 & $+0.08$ \\
+C\_dpcrn\_static\_s2 & 18/20 & 14.35 & $+0.05$ \\
+C\_dpcrn\_static\_s3 & 19/20 & 14.39 & $+0.11$ \\
+D\_dpcrn\_dynamic\_s1 & 19/20 & 16.13 & $+0.06$ \\
+D\_dpcrn\_dynamic\_s2 & 20/20 & 16.15 & $+0.12$ \\
+D\_dpcrn\_dynamic\_s3 & 20/20 & 16.07 & $+0.13$ \\
+E\_v1wide\_dynamic\_s1 & 19/20 & 15.04 & $+0.05$ \\
+F\_no\_bursts\_s1 & 16/20 & 14.19 & $-$0.02 \\
+G\_no\_compress\_s1 & 19/20 & 16.13 & $+0.05$ \\
+H\_unbounded\_mask\_s1 & 18/20 & 16.20 & $+0.08$ \\
+I\_time\_only\_rnn\_s1 & 20/20 & 15.94 & $+0.10$ \\
+J\_no\_asym\_loss\_s1 & 19/20 & 15.93 & $+0.05$ \\
+\bottomrule
+\end{tabular}
+\caption{Training summary for all 18 controlled runs (20 epochs
+each).}
+\label{tab:training}
+\end{table}
+
+\subsection{Held-Out Validation Speakers and Selection Fairness}
+\label{sec:fairness}
+The VoiceBank-DEMAND training split contains 11{,}572 utterances across 28 speakers, from which train\_ids.txt uses 10{,}830 utterances and val\_ids.txt holds out speakers p226 and p227 (742 utterances total in the split). Because v1 (original) selected its checkpoint on the test set (p232 and p257), test-set comparisons involving v1 (original) are slightly optimistic toward v1. Conversely, v2 (original) selected its checkpoint on the first 150 validation clips of p226 and p227 (original noise, plus steady and burst noise at 5~dB), the same clips used in the validation benchmark (Table~\ref{tab:val150}), so that comparison is slightly optimistic toward v2. The two benchmarks therefore bracket the true difference. All controlled runs (A--J) use this same selection rule and are compared only on the test set, so neither bias affects them.
+
+\section{Experimental Setup}
+All audio is standardized to 16 kHz mono, and compared models are evaluated on identical clips within each condition.
+
+\subsection{Evaluation Splits}
+\begin{itemize}
+\item \textbf{Test set:} 824 utterances from unseen speakers p232 and p257 with unseen noise conditions (a 200-utterance subset is used for the initial two-model benchmark and SNR sweep, and all 824 utterances are used for the full controlled evaluation).
+\item \textbf{Validation subset:} the first 150 utterances of held-out speakers p226 and p227, used for validation comparisons (the same clips on which v2 (original) selected its checkpoint).
+\end{itemize}
+
+\subsection{Noise Conditions}
+\begin{itemize}
+\item \textbf{Original noise:} The dataset's native noisy recording for each utterance.
+\item \textbf{Steady, $N$ dB:} Clean speech mixed with an unmodified noise track (extracted as noisy $-$ clean from another utterance) scaled to $N \in \{0, 5\}$ dB SNR.
+\item \textbf{Burst, $N$ dB:} The same clean speech and noise track gated into bursts and clicks via src/noise\_aug.py at the same average SNR ($N \in \{0, 5\}$ dB), isolating the effect of noise timing.
+\item \textbf{ESC-50 sudden sounds:} Built via scripts/build\_esc50\_set.py by mixing the 824 test utterances with 1--3 real transient events from 12 ESC-50 categories (including dog barks, door knocks, keyboard typing, glass breaking, and car horns; (Piczak~\cite{piczak2015}, CC BY-NC 3.0) at 0 and 5 dB SNR. No model is trained on ESC-50.
+\item \textbf{SNR sweep:} Evaluation across $-5$ to 20 dB SNR on 200 test clips for steady and burst noise.
+\end{itemize}
+
+\subsection{Metrics and Real Recordings}
+Evaluation metrics include SI-SDR~\cite{leroux2019sisdr}, STOI~\cite{taal2011stoi}, PESQ~\cite{itu2007pesq}, Loizou's composite measures~\cite{hu2008composite} (CSIG, CBAK, COVL), segmental SNR (SSNR, dB), and noise removed between words (dB). On the 824-clip test set, noisy-input metrics match published VoiceBank-DEMAND reference values (PESQ 1.97, CSIG 3.35, CBAK 2.44, COVL 2.63, SSNR 1.68 dB).
+
+Three real recordings, \texttt{clean.wav}, \texttt{const\_noise.wav} and \texttt{nonconst\_noise.wav} ($\sim$21--22 s, originally 48 kHz and processed at 16 kHz), have no time-aligned clean reference. They are therefore analyzed with spectrograms, noise removed in the pauses between words, 10th-percentile background levels, speech-to-background ratios, high-frequency ($>2$ kHz) band energy, and the non-intrusive DNSMOS P.835~\cite{reddy2021dnsmos}. On \texttt{clean.wav}, SI-SDR of the output against the input measures how much a model alters clean speech.
+
+\section{Results}
+
+\subsection{Test Set (200 Utterances, Unseen Speakers and Noise Types)}
+Table~\ref{tab:test200} reports all five conditions on the 200-clip subset; the full 824-clip standard benchmark (original noise) is in Table~\ref{tab:stdmetrics}.
+
+\begin{table*}[!t]
+\centering
+\scriptsize
+\begin{tabular}{@{}lcccccccc@{}}
+\toprule
+Condition & Noisy & v1 & v2 & Noisy & v1 & v2 & v1 Noise & v2 Noise \\
+ & SI-SDR & SI-SDR & SI-SDR & STOI & STOI & STOI & Removed & Removed \\
+\midrule
+Original noise & 8.47 dB & 19.89 dB & 20.42 dB & 0.919 & 0.934 & 0.948 & 26.0 dB & 20.7 dB \\
+Steady, 0 dB & 0.00 dB & 14.66 dB & 16.02 dB & 0.872 & 0.898 & 0.928 & 34.1 dB & 30.0 dB \\
+Burst, 0 dB & 0.00 dB & 6.29 dB & 16.88 dB & 0.842 & 0.851 & 0.940 & 19.1 dB & 25.3 dB \\
+Steady, 5 dB & 5.00 dB & 18.10 dB & 18.86 dB & 0.910 & 0.928 & 0.946 & 31.9 dB & 24.9 dB \\
+Burst, 5 dB & 5.00 dB & 11.07 dB & 19.67 dB & 0.888 & 0.896 & 0.955 & 17.8 dB & 21.0 dB \\
+\bottomrule
+\end{tabular}
+\caption{Test set (200 utterances) on unseen speakers and noise types.}
+\label{tab:test200}
+\end{table*}
+
+\subsection{Held-Out Speakers p226 and p227 (150 Utterances)}
+Table~\ref{tab:val150} reports all five conditions on the first 150 held-out-speaker clips (original noise, and steady/burst at 0 and 5~dB). These are the clips on which v2 (original) selected its checkpoint (Section~\ref{sec:fairness}), so Table~\ref{tab:val150} favours v2 in the same way the test set favours v1; the controlled runs (A--J) avoid both biases. The speakers are unseen, but their noise types also occur in training.
+\begin{table*}[!t]
+\centering
+\scriptsize
+\begin{tabular}{@{}lcccccccc@{}}
+\toprule
+Condition & Noisy & v1 & v2 & Noisy & v1 & v2 & v1 Noise & v2 Noise \\
+ & SI-SDR & SI-SDR & SI-SDR & STOI & STOI & STOI & Removed & Removed \\
+\midrule
+Original noise & 6.11 dB & 15.53 dB & 16.51 dB & 0.816 & 0.855 & 0.894 & 28.2 dB & 23.9 dB \\
+Steady, 0 dB & 0.00 dB & 11.21 dB & 12.73 dB & 0.755 & 0.807 & 0.865 & 34.0 dB & 29.8 dB \\
+Burst, 0 dB & 0.00 dB & 5.75 dB & 14.09 dB & 0.759 & 0.780 & 0.887 & 19.7 dB & 26.4 dB \\
+Steady, 5 dB & 5.00 dB & 14.80 dB & 15.96 dB & 0.815 & 0.858 & 0.895 & 31.4 dB & 25.2 dB \\
+Burst, 5 dB & 4.99 dB & 10.46 dB & 17.27 dB & 0.817 & 0.837 & 0.913 & 18.6 dB & 22.1 dB \\
+\bottomrule
+\end{tabular}
+\caption{Held-out speakers p226/p227 (first 150 utterances; v2 (original) selected its checkpoint on these clips).}
+\label{tab:val150}
+\end{table*}
+
+\subsection{Impact of Turning Steady Noise into Bursts}
+Holding speech, source noise recording, and average SNR fixed, v1 loses 8.4 dB (0 dB SNR) and 7.0 dB (5 dB SNR) on the 200-clip test set when noise becomes bursty, and 5.5 dB / 4.3 dB on the 150 held-out validation clips. By contrast, v2 gains 0.9 dB / 0.8 dB on the test set and 1.4 dB / 1.3 dB on held-out speakers because bursty noise at equal average SNR includes quieter intervals between spikes.
+
+On test clip p232\_002 (burst noise at 0 dB, where peak noise reaches $-15.8$ dBFS), error in the loudest 5\% of noise frames is $-19.7$ dBFS for v1 vs.\ $-35.3$ dBFS for v2, while error across the remaining 95\% of frames is comparable ($-44.0$ vs.\ $-46.3$ dBFS). On the 200-clip test set at 0 dB SNR, burst noise scores at least 1 dB worse than steady noise on 96\% of clips for v1 versus 13\% for v2.
+
+\subsection{Per-Clip Win Rate (v2 $>$ v1 on SI-SDR)}
+On the 200-clip test set, v2 outperforms v1 on 85\% (original), 98\% (steady 0 dB), 100\% (burst 0 dB), 91\% (steady 5 dB), and 100\% (burst 5 dB) of clips. On the 150 validation clips, v2 wins on 97\% (original), 97\% (steady 0 dB), 100\% (burst 0 dB), 98\% (steady 5 dB), and 100\% (burst 5 dB) of clips.
+
+\subsection{Standard VoiceBank-DEMAND Metrics (824 Test Clips, Original Noise)}
+Cells A--D report mean $\pm$ standard deviation across 3 seeds (20 epochs each).
+
+\begin{table*}[!t]
+\centering
+\scriptsize
+\begin{tabular}{@{}lccccccc@{}}
+\toprule
+System & PESQ & CSIG & CBAK & COVL & SSNR & STOI & SI-SDR \\
+\midrule
+Noisy input & 1.97 & 3.35 & 2.44 & 2.63 & 1.68 & 0.921 & 8.45 dB \\
+v1 (original) & 2.66 & 3.28 & 3.33 & 2.95 & 10.29 & 0.935 & 19.20 dB \\
+v2 (original) & 3.09 & 4.46 & 3.64 & 3.81 & 10.45 & 0.953 & 19.55 dB \\
+A: v1 + const & $2.71\pm0.02$ & $3.95\pm0.02$ & $3.38\pm0.01$ & $3.33\pm0.02$ & $9.74\pm0.05$ & $0.938\pm0.000$ & $18.69\pm0.03$ \\
+B: v1 + nonconst & $2.75\pm0.01$ & $3.96\pm0.01$ & $3.39\pm0.01$ & $3.36\pm0.01$ & $9.65\pm0.03$ & $0.936\pm0.001$ & $18.57\pm0.02$ \\
+C: v2 + const & $3.05\pm0.01$ & $4.45\pm0.01$ & $3.61\pm0.00$ & $3.77\pm0.01$ & $10.30\pm0.05$ & $0.952\pm0.001$ & $19.39\pm0.06$ \\
+D: v2 + nonconst & $3.05\pm0.02$ & $4.43\pm0.02$ & $3.61\pm0.01$ & $3.77\pm0.02$ & $10.20\pm0.02$ & $0.951\pm0.000$ & $19.29\pm0.02$ \\
+\bottomrule
+\end{tabular}
+\caption{Standard VoiceBank-DEMAND metrics on all 824 test clips, original noise.}
+\label{tab:stdmetrics}
+\end{table*}
+
+Notice that v1 (original) has a low CSIG of 3.28 (below the noisy input's 3.35), whereas retrained v1 with the v2 loss in Cell A reaches 3.95---indicating that roughly $+0.67$ of the $+1.18$ CSIG gap between the original checkpoints comes from the loss/training recipe and $\sim$0.50 from the architecture.
+
+\subsection{Controlled $2\times 2$: Architecture vs.\ Training Data (824 Test Clips)}
+Burst gap is steady SI-SDR minus burst SI-SDR at 0 dB SNR (values near zero indicate robustness to burst timing).
+
+\begin{table*}[!t]
+\centering
+\scriptsize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}lccccccccc@{}}
+\toprule
+Cell & PESQ & SI-SDR & SI-SDR & SI-SDR & STOI & PESQ & SI-SDR & PESQ & Burst \\
+ & orig & orig & steady 0 & burst 0 & burst 0 & burst 0 & ESC-50 0 & ESC-50 0 & gap 0 \\
+\midrule
+A: v1 + const & $2.71\pm0.02$ & $18.69\pm0.03$ & $14.43\pm0.06$ & $6.08\pm0.11$ & $0.847\pm0.001$ & $1.36\pm0.01$ & $4.80\pm0.14$ & $1.26\pm0.00$ & 8.35 dB \\
+B: v1 + nonconst & $2.75\pm0.01$ & $18.57\pm0.02$ & $14.41\pm0.01$ & $14.82\pm0.01$ & $0.911\pm0.001$ & $2.17\pm0.02$ & $8.23\pm0.06$ & $1.39\pm0.00$ & $-$0.40 dB \\
+C: v2 + const & $3.05\pm0.01$ & $19.39\pm0.06$ & $15.63\pm0.09$ & $7.31\pm0.41$ & $0.872\pm0.003$ & $1.50\pm0.01$ & $6.82\pm0.06$ & $1.42\pm0.00$ & 8.32 dB \\
+D: v2 + nonconst & $3.05\pm0.02$ & $19.29\pm0.02$ & $15.57\pm0.03$ & $16.16\pm0.01$ & $0.939\pm0.000$ & $2.72\pm0.02$ & $10.78\pm0.10$ & $1.73\pm0.02$ & $-$0.58 dB \\
+\bottomrule
+\end{tabular}
+\caption{Controlled $2\times 2$ experiment (mean $\pm$ std across 3 seeds, 20 epochs each).}
+\label{tab:2x2}
+\end{table*}
+
+Across the $2\times 2$ design, main and interaction effects show a clear division of labor:
+\begin{itemize}
+\item \textbf{Data effect (nonconst vs.\ const):} Adds $+8.80$ dB burst SI-SDR at 0 dB and $+1.01$ burst PESQ on average, eliminating the $\sim$8.3 dB steady-to-burst gap, while changing steady 0 dB SI-SDR by $-0.03$ dB, original PESQ by $+0.02$, and lowering original-noise SI-SDR by 0.10~dB (B vs.\ A, $p<10^{-35}$).
+\item \textbf{In-domain caveat:} The burst test uses the same generator as the nonconst training augmentation (\texttt{noise\_aug.py} bursts and clicks), so part of the $+8.80$~dB data effect is in-domain. The unseen ESC-50 test provides the out-of-domain counterpart: a $+3.69$~dB data main effect (A$\rightarrow$B $+3.43$~dB, C$\rightarrow$D $+3.96$~dB).
+\item \textbf{Architecture effect (v2 vs.\ v1):} Adds $+0.32$ PESQ on original noise, $+1.18$ dB steady 0 dB SI-SDR, $+1.28$ dB burst 0 dB SI-SDR, and $+2.29$ dB ESC-50 0 dB SI-SDR.
+\item \textbf{Unseen ESC-50 sudden sounds (0 dB):} Both factors contribute positively and reinforce one another (interaction $+0.54$ dB SI-SDR, $+0.18$ PESQ), lifting SI-SDR from 4.80 dB (A) to 8.23 dB (B), 6.82 dB (C), and 10.78 dB (D).
+\item \textbf{SNR sweep ($-5$ to 20 dB):} Under burst noise, models trained without bursts (v1, A) improve PESQ by only 0.00 to $+0.14$ over noisy input, whereas v2 and D improve PESQ by $+1.19$ to $+1.60$. Under steady noise, D still outperforms A on PESQ across all tested SNRs ($+0.38$ at $-5$ dB to $+0.17$ at 20 dB).
+\end{itemize}
+
+\begin{figure*}[!t]
+\centering
+\IfFileExists{fig_snr_sweep.png}{\includegraphics[width=\textwidth]{fig_snr_sweep.png}}{\fbox{\parbox{0.9\textwidth}{\centering Placeholder: fig\_snr\_sweep.png not found.}}}
+\caption{SNR sweep ($-5$ to 20 dB) under steady and burst noise.}
+\label{fig:snr}
+\end{figure*}
+
+\begin{figure}[!t]
+\centering
+\IfFileExists{fig_2x2.png}{\includegraphics[width=\linewidth]{fig_2x2.png}}{\fbox{\parbox{0.9\linewidth}{\centering Placeholder: fig\_2x2.png not found.}}}
+\caption{$2\times 2$ interaction between architecture and training data.}
+\label{fig:2x2}
+\end{figure}
+
+\subsection{Capacity Control and Ablations of D (Seed 1, 824 Test Clips)}
+Changes relative to D (seed 1 reference) are shown in brackets. To avoid column overflow, the ablation results are split into Tables~\ref{tab:abl1} and~\ref{tab:abl2} (original/steady/burst SI-SDR and PESQ; burst STOI and ESC-50 results).
+
+\begin{table*}[!t]
+\centering
+\scriptsize
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}lccccccc@{}}
+\toprule
+Variant & Params & PESQ orig & SI-SDR orig & SI-SDR steady 0 & SI-SDR burst 0 & PESQ burst 0 & STOI burst 0 \\
+\midrule
+D: reference (seed 1) & 711{,}618 & 3.03 & 19.27 & 15.57 & 16.16 & 2.70 & 0.938 \\
+E: v1 widened + nonconst & 700{,}674 & 2.77 ($-$0.26) & 18.75 ($-$0.52) & 14.63 ($-$0.94) & 15.18 ($-$0.99) & 2.24 ($-$0.47) & 0.915 ($-$0.024) \\
+F: no non-stationary transforms & 711{,}618 & 3.06 ($+$0.02) & 19.29 ($+$0.01) & 15.44 ($-$0.14) & 7.47 ($-$8.69) & 1.50 ($-$1.20) & 0.874 ($-$0.064) \\
+G: no input compression & 711{,}618 & 3.04 ($+$0.01) & 19.27 ($-$0.00) & 15.54 ($-$0.03) & 16.15 ($-$0.02) & 2.71 ($+$0.01) & 0.938 ($-$0.000) \\
+H: unbounded mask & 711{,}618 & 3.09 ($+$0.06) & 19.38 ($+$0.10) & 15.69 ($+$0.11) & 16.26 ($+$0.09) & 2.75 ($+$0.04) & 0.939 ($+$0.001) \\
+I: no across-frequency GRU & 500{,}034 & 2.90 ($-$0.14) & 19.13 ($-$0.14) & 15.34 ($-$0.23) & 15.93 ($-$0.24) & 2.44 ($-$0.26) & 0.926 ($-$0.012) \\
+J: no asymmetric loss & 711{,}618 & 3.02 ($-$0.02) & 19.15 ($-$0.13) & 15.39 ($-$0.18) & 16.01 ($-$0.16) & 2.69 ($-$0.01) & 0.939 ($+$0.001) \\
+\bottomrule
+\end{tabular}
+\caption{Capacity control (E) and single-change ablations of the v2 recipe (F--J), seed 1 --- part 1.}
+\label{tab:abl1}
+\end{table*}
+
+\begin{table}[!t]
+\centering
+\scriptsize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}lcc@{}}
+\toprule
+Variant & SI-SDR ESC-50 0 & PESQ ESC-50 0 \\
+\midrule
+D: reference (seed 1) & 10.80 & 1.73 \\
+E: v1 widened + nonconst & 8.63 ($-$2.16) & 1.41 ($-$0.32) \\
+F: no non-stationary transforms & 7.02 ($-$3.77) & 1.44 ($-$0.29) \\
+G: no input compression & 11.03 ($+$0.24) & 1.74 ($+$0.01) \\
+H: unbounded mask & 11.38 ($+$0.59) & 1.76 ($+$0.03) \\
+I: no across-frequency GRU & 9.00 ($-$1.79) & 1.47 ($-$0.26) \\
+J: no asymmetric loss & 10.48 ($-$0.31) & 1.71 ($-$0.02) \\
+\bottomrule
+\end{tabular}
+\caption{Ablation results --- part 2 (ESC-50 columns).}
+\label{tab:abl2}
+\end{table}
+
+\begin{itemize}
+\item \textbf{Capacity (E):} Widening v1 to 700{,}674 parameters adds only $+0.02$ PESQ on original noise over compact B (2.77 vs.\ 2.75) and remains well below D on original PESQ ($-0.26$), burst SI-SDR ($-0.99$ dB), and ESC-50 SI-SDR ($-2.16$ dB). Parameter count alone is not the reason v2 wins.
+\item \textbf{Burst augmentation (F):} Removing all non-stationary transforms (bursts, clicks, level swings and switches) from remixing drops burst 0 dB SI-SDR by 8.69 dB and ESC-50 0 dB SI-SDR by 3.77 dB, confirming that burst/transition events---not generic remixing alone---drive non-stationary robustness.
+\item \textbf{Across-frequency GRU (I):} Removing the across-frequency recurrent path (reducing parameters to 500{,}034) lowers original PESQ by 0.14, burst 0 dB SI-SDR by 0.24 dB, and ESC-50 0 dB SI-SDR by 1.79 dB, supporting its role in capturing cross-band burst structure.
+\item \textbf{Input compression (G) \& mask bound (H):} Removing input compression has negligible effect ($\le 0.03$ dB on original, steady, and burst SI-SDR; $+0.24$ dB on ESC-50), and leaving the mask unbounded (H) slightly improves SI-SDR across conditions ($+0.09$ to $+0.59$ dB), contradicting the hypothesis that a hard $|M| \le 1$ bound is needed.
+\item \textbf{Asymmetric loss (J):} Removing the asymmetric term lowers SI-SDR modestly by 0.13--0.31 dB across conditions.
+\end{itemize}
+
+Because single-seed ablations do not capture seed-to-seed variance (which in the $2\times 2$ is $\le 0.02$ PESQ and 0.01--0.14 dB SI-SDR for most metrics, but reaches 0.41 dB SI-SDR on fixed-pair burst noise), small differences should be interpreted cautiously.
+
+\subsection{Statistical Significance}
+Paired Wilcoxon signed-rank tests with Holm correction and 95\% bootstrap confidence intervals across the 824 test clips confirm statistically significant differences ($p < 0.05$) for every $2\times 2$ and v2-vs-v1 contrast except D vs.\ C on original-noise PESQ ($-0.002$, $p = 0.27$). In the ablations, G is non-significant on original PESQ, original SI-SDR, steady 0 dB SI-SDR, burst STOI, burst PESQ, and ESC-50 PESQ, and J is non-significant on burst STOI. Given $n = 824$, effect sizes and seed spread are emphasized alongside $p$-values.
+
+\section{Real Recordings and Computational Efficiency}
+
+\subsection{Real Recordings}
+We recorded three separate takes ourselves, about 21--22~s each, with no noise added in software: \texttt{clean.wav} (quiet room), \texttt{const\_noise.wav} (a steady background noise during recording) and \texttt{nonconst\_noise.wav} (different sounds made at irregular times during recording). Because they are separate takes, \texttt{clean.wav} is not a time-aligned reference for the noisy files; instead it shows how much each model alters speech that contains no noise. All 20 models (v1, v2 and runs A--J) were run on all three recordings.
+
+The architecture matters most on both kinds of noise: over the $2\times 2$, switching to DPCRN removes 7.1~dB more noise in the pauses of \texttt{nonconst\_noise.wav} and 5.2~dB more in \texttt{const\_noise.wav}. Burst training rescues the v1 architecture on \texttt{nonconst\_noise.wav} (noise removed in pauses: 12.5~dB for A vs.\ 19.0~dB for B) but adds little to DPCRN (C: 23.3~dB vs.\ D: $22.3\pm2.3$~dB). This differs from the synthetic burst and ESC-50 tests, possibly because the sounds in this recording are less abrupt; one recording cannot settle it. The cost is a slightly larger change to clean speech: on \texttt{clean.wav}, DPCRN outputs are 12.5--12.6~dB SI-SDR from the input versus 13.4--13.7~dB for the v1 architecture, although DNSMOS overall quality of \texttt{clean.wav} still rises for every model (2.90 to 3.01--3.12).
+
+On nonconst\_noise.wav, v1 suppresses steady hum but lets a burst between 12.7 and 15.3~s pass through across roughly 2--8~kHz, whereas v2 attenuates it more strongly while preserving speech harmonics and reducing near-2~kHz interference between 4 and 12~s. On const\_noise.wav, both suppress the steady background, with v2 slightly deeper.
+
+\begin{table}[!t]
+\centering
+\scriptsize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+Recording & Metric & Noisy & v1 & v2 \\
+\midrule
+const\_noise & Background level, 10th pct (dBFS) & $-44.7$ & $-65.6$ & $-68.2$ \\
+const\_noise & Speech above background (dB) & 22.6 & 43.3 & 46.0 \\
+const\_noise & Energy $>2$ kHz vs.\ noisy (dB) & 0.0 & $-1.8$ & $-2.2$ \\
+nonconst\_noise & Background level, 10th pct (dBFS) & $-51.4$ & $-69.3$ & $-70.5$ \\
+nonconst\_noise & Speech above background (dB) & 27.4 & 44.8 & 46.0 \\
+nonconst\_noise & Energy $>2$ kHz during burst vs.\ noisy (dB) & 0.0 & $-4.7$ & $-10.2$ \\
+\bottomrule
+\end{tabular}
+\caption{Real-recording analysis of v1 and v2 on \texttt{const\_noise.wav} and \texttt{nonconst\_noise.wav}. ``10th pct'' is the 10th-percentile background level; ``$>2$ kHz'' is energy above 2 kHz relative to the noisy input.}
+\label{tab:real}
+\end{table}
+
+Between-word noise reduction on nonconst\_noise.wav is 16.0~dB for v1 vs.\ 23.9~dB for v2, and on const\_noise.wav is 17.5~dB vs.\ 19.3~dB. DNSMOS P.835 background scores~\cite{reddy2021dnsmos} averaged over the three files were 2.88 (noisy), 3.78 (v1), and 4.09 (v2), and on nonconst\_noise.wav alone 1.98, 3.26, and 4.05.
+
+\subsection{Compute Cost and Real-Time Factor (RTF)}
+Measured on a 10 s clip (median of 5 runs) on a 4-thread Kaggle CPU and a Tesla T4:
+
+\begin{center}
+\scriptsize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+Model & Parameters & GMAC/s & RTF CPU & RTF T4 \\
+\midrule
+v1 & 195{,}138 & 1.31 & 0.051 & 0.0033 \\
+v2 & 711{,}618 & 6.11 & 0.174 & 0.0095 \\
+E (v1 widened) & 700{,}674 & 4.61 & 0.107 & 0.0061 \\
+I (no freq GRU) & 500{,}034 & 4.48 & 0.127 & 0.0077 \\
+\bottomrule
+\end{tabular}
+\captionof{table}{Compute cost and real-time factor.}
+\label{tab:efficiency}
+\end{center}
+
+Both models run well faster than real time on CPU and GPU, but because both rely on bidirectional recurrent layers, they are non-causal and suited to offline file processing rather than live low-latency calls.
+
+\section{Discussion, Trade-Offs, and Limitations}
+
+\subsection{Pause Gating Trade-Off}
+On steady and original noise, v1 often removes 4--7 dB more energy between words and yields lower pause floors than v2, but at lower SI-SDR and STOI. This is a property of the original v1 recipe (loss and training), not of its architecture: retrained with the v2 loss, the v1 architecture (Cell A) removes 26.2~dB in pauses at steady 0~dB on the 824 test clips, comparable to v2 (C: 27.2~dB, D: 27.4~dB). The same loss change is visible in CSIG (Section~VI-E): Cell~A reaches 3.95 against 3.28 for the original v1. Increasing the asymmetric-loss weight (\texttt{-{}-w-asym}) in v2 remains a straightforward lever if quieter inter-word pauses are desired without sacrificing burst robustness.
+\subsection{Limitations}
+\begin{itemize}
+\item \textbf{Synthetic burst augmentation:} Burst mixtures gate real noise tracks into bursts and clicks rather than capturing unedited real-world impulsive events, though generalization is cross-checked on ESC-50 sudden sounds and nonconst\_noise.wav.
+\item \textbf{No time-aligned clean reference:} \texttt{clean.wav} is a separate take, so \texttt{const\_noise.wav} and \texttt{nonconst\_noise.wav} have no sample-aligned clean reference. The real-recording analysis therefore uses spectrograms, pause noise levels, 10th-percentile background levels, speech-to-background ratios and DNSMOS rather than SI-SDR, PESQ or STOI. It covers one recording per noise type, so it is a case study, not a statistical test.
+\item \textbf{Single-seed ablations and 20-epoch horizon:} Ablations E--J use one seed each at 20 epochs, where slight upward drift can still occur near epoch 20.
+\item \textbf{Offline non-causal design and local hardware:} Bidirectional GRUs prevent causal streaming, and local CPU instability during long runs motivated offloading controlled experiments to Kaggle GPUs.
+\item \textbf{In-domain burst test:} The burst benchmark uses the same augmentation family as the nonconst training recipe, so the large $+8.80$~dB data effect partly reflects in-domain matching. The unseen ESC-50 sudden-sound test ($+3.69$~dB data effect) and the real recordings provide out-of-domain checks.
+\end{itemize}
+
+\section{Future Work}
+\begin{itemize}
+\item \textbf{Longer convergence and transition augmentation:} Train key controlled configurations (A--D and transition-augmented variants) for more epochs to verify asymptotic behavior, and evaluate explicit abrupt switches and crossfades with speaker-disjoint partitions and utterance-clustered confidence intervals.
+\item \textbf{Asymmetric loss weight tuning:} Test higher asymmetric-loss weights (e.g., \texttt{-{}-w-asym 3}) on v2 to balance pause quietness against speech distortion.
+\item \textbf{Subjective listening test:} A blinded P.808-style test with rater screening is already built; we will analyze the ratings when they arrive to complement the objective and DNSMOS metrics.
+\end{itemize}
+
+\section{Conclusion}
+When noise shifts from steady to bursty at fixed SNR, v1 loses 7.0--8.4 dB of SI-SDR on the 200-clip test set, whereas v2 maintains strong performance ($+0.8$ to $+0.9$ dB) and reaches 16.88 dB vs.\ 6.29 dB at 0 dB SNR. The controlled 20-epoch $2\times 2$ and ablation experiments show that const-vs-nonconst training data with bursts/switches drives the large burst-noise gain ($+8.80$ dB SI-SDR main effect; $-8.69$ dB when bursts are removed in ablation F), while v2's DPCRN architecture drives higher baseline quality on original noise (+0.32 PESQ main effect) and adds to performance on unseen ESC-50 sudden sounds, independent of parameter count alone. Ablation I shows that the across-frequency GRU accounts for part of this architectural gain (0.14 PESQ, 1.79 dB ESC-50 SI-SDR, single seed).
+
+\begin{thebibliography}{16}
+\bibitem{xu2014} Y. Xu, J. Du, L.-R. Dai, and C.-H. Lee, ``Dynamic noise aware training for speech enhancement based on deep neural networks,'' in \emph{Proc. Interspeech}, 2014, pp. 2670--2674, doi: 10.21437/Interspeech.2014-571.
+\bibitem{park2017} S. R. Park and J. W. Lee, ``A fully convolutional neural network for speech enhancement,'' in \emph{Proc. Interspeech}, 2017, pp. 1993--1997, doi: 10.21437/Interspeech.2017-1465.
+\bibitem{cheng2026} L. Cheng and S.-C. Liu, ``Towards lightweight adaptation of speech enhancement models in real-world environments,'' arXiv:2603.07471, 2026.
+\bibitem{valentini2017} C. Valentini-Botinhao, ``Noisy speech database for training speech enhancement algorithms and TTS models, 2016,'' University of Edinburgh, 2017, dataset, doi: 10.7488/ds/2117.
+\bibitem{thiemann2013} J. Thiemann, N. Ito, and E. Vincent, ``DEMAND: A collection of multi-channel recordings of acoustic noise in diverse environments,'' ver. 1.0, Zenodo, 2013, dataset, doi: 10.5281/zenodo.1227121.
+\bibitem{reddy2020} C. K. A. Reddy et al., ``The INTERSPEECH 2020 Deep Noise Suppression Challenge: Datasets, subjective testing framework, and challenge results,'' in \emph{Proc. Interspeech}, 2020, pp. 2492--2496, doi: 10.21437/Interspeech.2020-3038.
+\bibitem{alex2023} A. Alex, L. Wang, P. Gastaldo, and A. Cavallaro, ``Data augmentation for speech separation,'' \emph{Speech Commun.}, vol. 152, Art. no. 102949, Jul. 2023, doi: 10.1016/j.specom.2023.05.009.
+\bibitem{le2021} X. Le, H. Chen, K. Chen, and J. Lu, ``DPCRN: Dual-Path Convolution Recurrent Network for Single Channel Speech Enhancement,'' in \emph{Proc. Interspeech}, 2021, pp. 2811--2815, doi: 10.21437/Interspeech.2021-1567.
+\bibitem{ni2024} Y. Ni, C. Pang, C. Huang, and C. Zou, ``MSA-DPCRN: A Multi-Scale Asymmetric Dual-Path Convolution Recurrent Network with Attentional Feature Fusion for Acoustic Echo Cancellation,'' in \emph{Proc. Interspeech}, 2024, pp. 162--166, doi: 10.21437/Interspeech.2024-1355.
+\bibitem{kong2021} Q. Kong, Y. Cao, H. Liu, K. Choi, and Y. Wang, ``Decoupling magnitude and phase estimation with deep ResUNet for music source separation,'' in \emph{Proc. ISMIR}, 2021, pp. 342--349, arXiv:2109.05418 [cs.SD].
+\bibitem{piczak2015} K. J. Piczak, ``ESC: Dataset for environmental sound classification,'' in \emph{Proc. ACM Multimedia}, 2015, pp. 1015--1018.
+\bibitem{itu2007pesq} ITU-T Recommendation P.862.2, ``Wideband extension to Recommendation P.862 for the assessment of wideband telephone networks and speech codecs,'' 2007.
+\bibitem{taal2011stoi} C. H. Taal, R. C. Hendriks, R. Heusdens, and J. Jensen, ``An algorithm for intelligibility prediction of time--frequency weighted noisy speech,'' \emph{IEEE Trans. Audio, Speech, Lang. Process.}, vol. 19, no. 7, pp. 2125--2136, 2011.
+\bibitem{leroux2019sisdr} J. Le Roux, S. Wisdom, H. Erdogan, and J. R. Hershey, ``SDR -- half-baked or well done?'' in \emph{Proc. IEEE ICASSP}, 2019, pp. 626--630.
+\bibitem{hu2008composite} Y. Hu and P. C. Loizou, ``Evaluation of objective quality measures for speech enhancement,'' \emph{IEEE Trans. Audio, Speech, Lang. Process.}, vol. 16, no. 1, pp. 229--238, 2008.
+\bibitem{reddy2021dnsmos} C. K. A. Reddy, V. Gopal, and R. Cutler, ``DNSMOS P.835: A non-intrusive perceptual objective speech quality metric to evaluate noise suppressors,'' in \emph{Proc. IEEE ICASSP}, 2022, pp. 886--890.
+\bibitem{tan2018crn} K. Tan and D. Wang, ``A convolutional recurrent neural network for real-time speech enhancement,'' in \emph{Proc. Interspeech}, 2018, pp. 3229--3233.
+\end{thebibliography}
+
+\end{document}
