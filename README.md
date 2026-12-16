@@ -48,7 +48,7 @@ All are built from the 824 test utterances, so both speakers and noise types are
 | **Burst noise, 0 and 5 dB** | The same speech and the same noise track, turned into bursts and clicks, at the same overall SNR. Only the timing of the noise differs from the steady condition | 824 per SNR |
 | **ESC-50 real sudden sounds, 0 and 5 dB** | `scripts/build_esc50_set.py`: test speech + 1–3 real events from 12 ESC-50 categories (dog, rooster, door knock, mouse click, keyboard typing, creaking door, can opening, clock alarm, glass breaking, car horn, footsteps, fireworks). No model trains on ESC-50 (Piczak 2015, CC BY-NC 3.0) | 824 per SNR |
 | **SNR sweep** | Steady and burst noise at −5, 0, 5, 10, 15 and 20 dB | 200 per condition |
-| **Own recordings** (`testaudio/`) | `const_noise.wav` (steady background) and `nonconst_noise.wav` (noise that changes and bursts), 21–22 s at 48 kHz. No aligned clean reference, so they are judged with DNSMOS, spectrograms and level measurements | 2 |
+| **Own recordings** (`testaudio/`) | Three separate recordings, 21–22 s at 48 kHz, with no noise added in software: `clean.wav` (quiet room, no noise), `const_noise.wav` (a steady background noise during the recording) and `nonconst_noise.wav` (different sounds made at irregular times during the recording). The noisy takes have no aligned clean reference, so they are judged with DNSMOS, spectrograms and level measurements; `clean.wav` checks how much a model changes speech that has no noise | 3 |
 
 ### Verification
 
@@ -272,6 +272,8 @@ All 18 runs and the evaluation ran on Kaggle (Tesla T4, two Kaggle sessions). Ev
 
 **Standard benchmark** (original test noise; 2x2 cells are mean ± std over 3 seeds, 20 epochs each):
 
+> **Test data:** the 824 noisy test files of VoiceBank-DEMAND exactly as published, nothing remixed. Speakers p232 and p257. The noise is the official test noise: 5 DEMAND recordings (living room, office, bus, cafe, public square) at 17.5, 12.5, 7.5 and 2.5 dB SNR. No model trained on these speakers or these noise recordings. This is the test every published VoiceBank-DEMAND paper reports, so the rows compare directly with the literature.
+
 | System | PESQ | CSIG | CBAK | COVL | SSNR | STOI | SI-SDR |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | Noisy input | 1.97 | 3.35 | 2.44 | 2.63 | 1.68 | 0.921 | 8.45 |
@@ -283,6 +285,16 @@ All 18 runs and the evaluation ran on Kaggle (Tesla T4, two Kaggle sessions). Ev
 | D: v2 architecture + remix/bursts | 3.05 ± 0.02 | 4.43 ± 0.02 | 3.61 ± 0.01 | 3.77 ± 0.02 | 10.20 ± 0.02 | 0.951 | 19.29 ± 0.02 |
 
 **2x2 under sudden noise** (0 dB SNR; burst = our synthetic bursts, ESC-50 = real sudden sounds no model trained on):
+
+> **Test data:** the same 824 clean test sentences, in three new noisy versions. Each is built with a fixed seed (2026), so every model hears identical files, and set to 0 dB SNR over the whole clip (`src/dataset.py` `build_eval_set`, `scripts/build_esc50_set.py`).
+>
+> - **Steady:** the clean sentence plus the noise of a *different* test clip (its noisy minus clean signal), unchanged.
+> - **Burst:** the same sentence, the same noise and the same SNR, but the noise is switched on and off in bursts, with clicks added. The only difference from steady is how the noise changes over time.
+> - **ESC-50:** the same sentence plus 1–3 real sudden sounds from ESC-50 (12 categories, such as dog barks, door knocks, keyboard typing, glass breaking and car horns), placed at random times. No model trained on ESC-50.
+>
+> Values are means over the 3 seeds; the 5 dB results are in [`all_tables.md`](docs/results/all_tables.md).
+>
+> **Caveat:** B and D trained with bursts made by the same kind of code that builds the burst test. They used training noise, not test noise, but the burst style is familiar to them, so the burst column favours them somewhat. The ESC-50 column is the fair test of sudden noise, because those sounds are new to every model.
 
 | Cell | SI-SDR steady | SI-SDR burst | PESQ burst | SI-SDR ESC-50 | PESQ ESC-50 | Steady − burst gap |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -330,6 +342,54 @@ Both models run far faster than real time even on a small CPU, but both are non-
 
 **Statistics.** [`stats.md`](docs/results/stats.md) gives every comparison with a paired Wilcoxon test over the 824 utterances, a bootstrap 95% confidence interval and Holm correction. These p-values cover variation between utterances, not training randomness; the seed spread above covers that, and the ablations have one seed each.
 
+### Real Recordings: All Models on `testaudio/`
+
+`python -m scripts.compare_testaudio_runs` runs v1, v2 and all 18 experiment runs on the three recordings. Full tables, including the ablations, are in [`testaudio_runs.md`](docs/results/testaudio_runs.md).
+
+> **Test data:** three separate recordings, 21–22 s each, with no noise added in software:
+>
+> - `clean.wav`: recorded in a quiet room, no noise.
+> - `const_noise.wav`: a steady background noise during the recording.
+> - `nonconst_noise.wav`: different sounds made at irregular times during the recording.
+>
+> The noisy takes have no aligned clean reference, so SI-SDR and PESQ cannot be computed for them. Instead we measure:
+>
+> - the noise left in the pauses between words (the same pause frames for every model);
+> - the energy above 2 kHz during a burst at 12.7–15.3 s in `nonconst_noise.wav`, compared with the input;
+> - DNSMOS background (BAK) scores.
+>
+> On `clean.wav`, SI-SDR of the output against the input shows how much a model changes speech that has no noise. This is one recording per condition: a case study, not a statistical test. The ± is the spread over 3 seeds.
+
+| System | Nonconst: noise removed in pauses (dB) | Nonconst: >2 kHz in burst vs input (dB) | Nonconst: DNSMOS BAK | Const: noise removed in pauses (dB) | Const: DNSMOS BAK | Clean: SI-SDR vs input (dB) |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Noisy input | – | – | 1.98 | – | 2.81 | – |
+| v1 (original checkpoint) | 16.0 | −4.6 | 3.26 | 17.5 | 3.93 | 12.8 |
+| v2 (original checkpoint) | 23.9 | −10.2 | 4.05 | 19.3 | 4.09 | 12.1 |
+| A: v1 architecture + fixed pairs | 12.5 ± 0.7 | −2.8 ± 0.6 | 3.19 ± 0.08 | 12.6 ± 1.0 | 3.70 ± 0.07 | 13.7 ± 0.2 |
+| B: v1 architecture + remix/bursts | 19.0 ± 0.9 | −8.9 ± 0.4 | 3.55 ± 0.12 | 14.7 ± 1.2 | 3.79 ± 0.12 | 13.4 ± 0.1 |
+| C: v2 architecture + fixed pairs | 23.3 ± 0.7 | −10.0 ± 0.0 | 3.98 ± 0.04 | 18.6 ± 1.0 | 4.10 ± 0.00 | 12.6 ± 0.1 |
+| D: v2 architecture + remix/bursts | 22.3 ± 2.3 | −10.6 ± 0.3 | 4.01 ± 0.05 | 19.1 ± 0.7 | 4.07 ± 0.01 | 12.5 ± 0.1 |
+
+Higher is better, except for the burst column, where lower means more of the burst was removed.
+
+![2x2 on real recordings](docs/results/fig_testaudio_2x2.png)
+
+What the recordings show:
+
+1. **The architecture matters most on real recordings, for both kinds of noise.**
+   - Switching to the v2 architecture removes 7.1 dB more noise in the pauses of `nonconst_noise.wav` and 5.2 dB more in `const_noise.wav`.
+   - It raises the background score by 0.63 and 0.34.
+2. **Training with bursts rescues the v1 architecture but adds nothing to v2's.**
+   - On `nonconst_noise.wav`, going from A to B removes 6.5 dB more noise in the pauses, takes the burst from −2.8 to −8.9 dB, and lifts BAK from 3.19 to 3.55.
+   - C and D are level: 23.3 vs 22.3 ± 2.3 dB in the pauses, and −10.0 vs −10.6 dB on the burst. The v2 architecture trained on the original pairs already handles the sounds in this recording.
+   - On ESC-50 the data change still added +3.7 dB. That difference may come from the sounds themselves: those in this recording may be less abrupt than the ESC-50 events. One recording cannot settle it; a larger set of real recordings would.
+3. **The price is a slightly larger change to clean speech.**
+   - On `clean.wav`, the v2 architecture's output is 12.5–12.6 dB SI-SDR from the input, against 13.4–13.7 dB for the v1 architecture.
+   - DNSMOS overall quality on `clean.wav` still rises for every model (2.90 for the input, 3.01–3.12 after), and speech level drops only 0.4–0.6 dB. So the change does not make clean speech sound worse.
+4. **Ablations:** single seeds are too noisy here. D's own seeds differ by ±2.3 dB in the pauses of `nonconst_noise.wav`. Two signals are clear:
+   - **E**, v1's architecture widened to v2's size, removes 3.3 dB less steady noise and scores 0.41 lower BAK on `nonconst_noise.wav`, so size is again not the reason.
+   - **I**, without the across-frequency GRU, lets the most burst energy through of all the ablations: 1.6 dB more than D above 2 kHz.
+
 ## Goals
 
 - **Cleaner speech:** Suppress unwanted background noise while preserving natural vocal clarity and timbre.
@@ -339,7 +399,7 @@ Both models run far faster than real time even on a small CPU, but both are non-
 ## Repository Structure
 
 - `src/` — Dataset loaders (`dataset.py`), v1 model and training (`model.py`, `train.py`), v2 model, losses and training (`model_v2.py`, `losses.py`, `train_v2.py`), noise augmentation (`noise_aug.py`), metrics including Loizou's composite measures (`metrics.py`), DNSMOS (`dnsmos.py`), a model factory for all experiment variants (`models.py`), and a loader that runs any checkpoint (`enhance.py`).
-- `scripts/` — Data verification, resampling, manifest generation, CRM diagnostic scripts, custom audio inference (`denoise.py`), noise comparison plotting (`constvsnonconst_comparison.py`), v1 vs v2 benchmark (`compare_models.py`), v1 vs v2 figures (`plot_comparison.py`, `plot_training_v2.py`, `plot_burst_failure.py`), real-recording comparison (`compare_testaudio.py`), architecture figure (`plot_architecture.py`), crash-tolerant training (`train_until_done.py`), and the paper pipeline: experiment queue (`run_experiments.py`), evaluation (`evaluate.py`), tables and statistics (`paper_tables.py`), ESC-50 test set (`build_esc50_set.py`), DNSMOS (`dnsmos_score.py`), efficiency (`efficiency.py`), listening test (`make_listening_test.py`, `analyze_listening.py`) and Kaggle packing (`pack_for_kaggle.py`).
+- `scripts/` — Data verification, resampling, manifest generation, CRM diagnostic scripts, custom audio inference (`denoise.py`), noise comparison plotting (`constvsnonconst_comparison.py`), v1 vs v2 benchmark (`compare_models.py`), v1 vs v2 figures (`plot_comparison.py`, `plot_training_v2.py`, `plot_burst_failure.py`), real-recording comparison (`compare_testaudio.py`; all 20 models: `compare_testaudio_runs.py`), architecture figure (`plot_architecture.py`), crash-tolerant training (`train_until_done.py`), and the paper pipeline: experiment queue (`run_experiments.py`), evaluation (`evaluate.py`), tables and statistics (`paper_tables.py`), ESC-50 test set (`build_esc50_set.py`), DNSMOS (`dnsmos_score.py`), efficiency (`efficiency.py`), listening test (`make_listening_test.py`, `analyze_listening.py`) and Kaggle packing (`pack_for_kaggle.py`).
 - `kaggle/` — `run_on_kaggle.py`, the one-command Kaggle session (setup, training queue, evaluation).
 - `docs/` — Workflow review and improvement report (`denoising_workflow_report.pdf`) and the v1 vs v2 report (`v1_vs_v2_report.pdf`).
 - `data/manifests/` — Tracked utterance split lists (`train_ids.txt`, `val_ids.txt` and `test_ids.txt`).
