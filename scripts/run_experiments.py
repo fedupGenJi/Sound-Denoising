@@ -58,6 +58,14 @@ for name, desc, extra in ABL:
 for seed in (2, 3):
     for name, desc, extra in CELLS:
         add(f"{name}_s{seed}", "2x2", desc, extra + ["--seed", str(seed)])
+# Phase B: fine-tune the finished v2 for quieter pauses. Weight 1 is the control (same extra training, same loss as
+# before), so the difference to it is the effect of the weight. best.pt = last epoch, see --select in train_v2.py.
+# Not part of the paper queue: only runs with --groups finetune (or --only P_).
+for w in (1, 3, 10, 30):
+    add(f"P_ft_asym{w}_s1", "finetune", f"v2 fine-tuned 8 epochs, asymmetric loss weight {w}" + (" (control)" if w == 1 else ""),
+        ["--arch", "dpcrn", "--data", "dynamic", "--init-from", "checkpoints_v2/best.pt", "--select", "last",
+         "--epochs", "8", "--lr", "2e-4", "--warmup-steps", "200", "--w-asym", str(w), "--seed", "1"])
+PAPER_GROUPS = ["2x2", "capacity", "ablation"]
 
 PROFILES = {
     # Kaggle T4/P100: full speed, a few data workers
@@ -75,7 +83,8 @@ def parse_args():
     p.add_argument("--gpus", nargs="+", default=["0"], help="one worker per listed GPU id")
     p.add_argument("--deadline-hours", type=float, default=None, help="stop starting/continuing runs after this many hours")
     p.add_argument("--only", nargs="+", default=None, help="run just these names (or prefixes)")
-    p.add_argument("--groups", nargs="+", default=None, choices=["2x2", "capacity", "ablation"])
+    p.add_argument("--groups", nargs="+", default=None, choices=[*PAPER_GROUPS, "finetune"],
+                   help="default: the paper's groups (2x2, capacity, ablation)")
     p.add_argument("--epochs", type=int, default=EPOCHS)
     p.add_argument("--list", action="store_true")
     p.add_argument("extra", nargs=argparse.REMAINDER, help="after --: passed to every training run (data paths etc.)")
@@ -84,8 +93,8 @@ def parse_args():
 
 def selected(args) -> list[str]:
     names = list(EXPERIMENTS)
-    if args.groups:
-        names = [n for n in names if EXPERIMENTS[n][0] in args.groups]
+    if args.groups or not args.only:
+        names = [n for n in names if EXPERIMENTS[n][0] in (args.groups or PAPER_GROUPS)]
     if args.only:
         names = [n for n in names if any(n == o or n.startswith(o) for o in args.only)]
     return names
@@ -103,6 +112,12 @@ def import_runs(src: Path, dst: Path):
             shutil.rmtree(target)
         shutil.copytree(d, target, ignore=shutil.ignore_patterns(".lock"))
         print(f"imported {d.name} ({src_epochs} epochs)")
+
+
+def epochs_for(name: str, args) -> int:
+    """Epochs this run trains for: its own --epochs if the table sets one, else the shared value."""
+    extra = EXPERIMENTS[name][2]
+    return int(extra[extra.index("--epochs") + 1]) if "--epochs" in extra else args.epochs
 
 
 def epochs_done(run: Path) -> int:
@@ -151,7 +166,7 @@ def worker(gpu: str, queue: list[str], lock: threading.Lock, args, t0: float, re
                 rc = subprocess.call(cmd, stdout=log, stderr=subprocess.STDOUT, env=env)
             status = {0: "finished", 3: "paused (time budget)"}.get(rc, f"failed (exit {rc}, see train.log)")
             results[name] = status
-            print(f"[gpu {gpu}] {name}: {status} ({epochs_done(run)}/{args.epochs} epochs)", flush=True)
+            print(f"[gpu {gpu}] {name}: {status} ({epochs_done(run)}/{epochs_for(name, args)} epochs)", flush=True)
             if rc == 3:
                 with lock:
                     queue.clear()
@@ -169,7 +184,7 @@ def main():
         for n in names:
             g, d, e = EXPERIMENTS[n]
             run = args.runs_dir / n
-            state = "DONE" if (run / "DONE").exists() else f"{epochs_done(run)}/{args.epochs}"
+            state = "DONE" if (run / "DONE").exists() else f"{epochs_done(run)}/{epochs_for(n, args)}"
             print(f"{n:24s} {g:9s} {state:6s} {d}")
         return
     args.runs_dir.mkdir(parents=True, exist_ok=True)
@@ -190,7 +205,7 @@ def main():
     print("\nSummary:")
     for n in names:
         run = args.runs_dir / n
-        print(f"  {n:24s} {results.get(n, 'not started'):28s} {epochs_done(run)}/{args.epochs} epochs")
+        print(f"  {n:24s} {results.get(n, 'not started'):28s} {epochs_done(run)}/{epochs_for(n, args)} epochs")
     left = [n for n in names if not (args.runs_dir / n / "DONE").exists()]
     print(f"\n{len(left)} runs left" + (": " + ", ".join(left) if left else ". All done."))
 

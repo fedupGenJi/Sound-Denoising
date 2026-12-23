@@ -11,6 +11,10 @@ session, add the previous version's output as an input and pass it with --prev:
     !cd /kaggle/working/Sound-Denoising && python kaggle/run_on_kaggle.py --data /kaggle/input/<your-dataset> \
         --prev /kaggle/input/<previous-notebook-output>
 
+Phase B fine-tunes of v2 (quieter pauses; needs no --prev; about 1.5 h of training on T4 x2, then evaluation):
+
+    !cd /kaggle/working/Sound-Denoising && python kaggle/run_on_kaggle.py --data /kaggle/input/<your-dataset> --groups finetune
+
 Everything that matters is written to /kaggle/working/{runs,eval}: unfinished runs resume, finished ones are
 skipped, and evaluation results already computed are reused.
 """
@@ -48,6 +52,7 @@ def main():
     p.add_argument("--hours", type=float, default=11.3, help="session budget; Kaggle stops at 12 h")
     p.add_argument("--stage", choices=["all", "train", "eval"], default="all")
     p.add_argument("--eval-workers", type=int, default=4)
+    p.add_argument("--groups", nargs="+", default=["2x2", "capacity", "ablation"], help="experiment groups; finetune = Phase B")
     a = p.parse_args()
     t0 = time.time()
 
@@ -82,20 +87,22 @@ def main():
     if a.stage in ("all", "train"):
         left_h = a.hours - (time.time() - t0) / 3600
         cmd = [sys.executable, "-m", "scripts.run_experiments", "--profile", "kaggle", "--runs-dir", runs,
-               "--gpus", *gpus, "--deadline-hours", f"{left_h:.2f}"]
+               "--groups", *a.groups, "--gpus", *gpus, "--deadline-hours", f"{left_h:.2f}"]
         if prev_runs is not None:
             cmd += ["--import-from", prev_runs]
         sh(cmd)
-        sh([sys.executable, "-m", "scripts.run_experiments", "--runs-dir", runs, "--list"])
+        sh([sys.executable, "-m", "scripts.run_experiments", "--groups", *a.groups, "--runs-dir", runs, "--list"])
 
     if a.stage == "train":
         return
     from scripts.run_experiments import EXPERIMENTS
 
-    unfinished = [n for n in EXPERIMENTS if not (runs / n / "DONE").exists()]
+    unfinished = [n for n, e in EXPERIMENTS.items() if e[0] in a.groups and not (runs / n / "DONE").exists()]
     if unfinished and a.stage == "all":
         print(f"\n{len(unfinished)} runs unfinished; evaluation waits for the next session. Output saved in {WORK}.")
         return
+    finetune = a.groups == ["finetune"]
+    suites = ["standard", "conditions", "esc50"] + ([] if finetune else ["sweep"])
     sweep = ["v1", "v2", "A_v1_static_s1", "D_dpcrn_dynamic_s1"]
     # Evaluation has its own budget: Kaggle kills the session at 12 h, and a killed session can lose its output.
     left_h = a.hours - (time.time() - t0) / 3600 - 0.25
@@ -103,10 +110,14 @@ def main():
         print(f"\nNot enough time left for evaluation; it starts in the next session. Output saved in {WORK}.")
         return
     code = sh([sys.executable, "-m", "scripts.evaluate", "--model", "v1=checkpoints/best.pt", "--model", "v2=checkpoints_v2/best.pt",
-               "--runs-dir", runs, "--sweep-models", *sweep, "--out", ev, "--workers", str(a.eval_workers),
+               "--runs-dir", runs, "--suites", *suites, "--sweep-models", *sweep, "--out", ev, "--workers", str(a.eval_workers),
                "--deadline-hours", f"{left_h:.2f}"])
     if code != 0:
         print(f"\nEvaluation stopped (exit {code}); the next session (with --prev) continues it. Output saved in {WORK}.")
+        return
+    if finetune:
+        sh([sys.executable, "-m", "scripts.finetune_summary", "--runs-dir", runs, "--eval", ev, "--out", ev / "finetune.md"])
+        print(f"\nDone. Summary: {ev / 'finetune.md'}")
         return
     sh([sys.executable, "-m", "scripts.evaluate", "--check-noisy", "--out", ev])
     sh([sys.executable, "-m", "scripts.paper_tables", "--eval", ev])

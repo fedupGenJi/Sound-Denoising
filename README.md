@@ -390,6 +390,19 @@ What the recordings show:
    - **E**, v1's architecture widened to v2's size, removes 3.3 dB less steady noise and scores 0.41 lower BAK on `nonconst_noise.wav`, so size is again not the reason.
    - **I**, without the across-frequency GRU, lets the most burst energy through of all the ablations: 1.6 dB more than D above 2 kHz.
 
+## Phase B: Quieter Pauses for v2
+
+v2 leaves more noise between words than v1 on original and steady noise (19.6 vs 24.1 dB removed on the original test noise, 28.6 vs 32.4 dB on steady noise at 0 dB). The asymmetric loss term targets exactly this leftover noise, but at weight 1 it adds only about 0.6–1.1 dB of pause cleaning (cell D vs ablation J, seed 1). So the finished v2 is fine-tuned with higher weights:
+
+- **Runs:** weights 3, 10 and 30, plus weight 1 as the control for the extra training. 8 epochs each from `checkpoints_v2/best.pt`, learning rate 2e-4 with cosine decay, one seed. The last epoch is kept, because choosing by SI-SDR would favour the least changed model.
+- **Choosing the weight (fixed before training):** on the validation speakers, the most noise removed in pauses among the weights that lose at most 0.2 dB SI-SDR and 0.003 STOI against the control in every condition. The test set is only reported.
+
+On Kaggle, with the same dataset as before (no `--prev` needed):
+
+`!git clone -q https://github.com/fedupGenJi/Sound-Denoising.git /kaggle/working/Sound-Denoising && cd /kaggle/working/Sound-Denoising && python kaggle/run_on_kaggle.py --data /kaggle/input/<dataset> --groups finetune`
+
+The result is `eval/finetune.md`. Put the output's `runs/` and `eval/` into `kaggle_results/finetune/`; `python -m scripts.finetune_summary --runs-dir kaggle_results/finetune/runs --eval kaggle_results/finetune/eval` rebuilds the table.
+
 ## Goals
 
 - **Cleaner speech:** Suppress unwanted background noise while preserving natural vocal clarity and timbre.

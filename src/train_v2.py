@@ -19,6 +19,9 @@ this loop, loss, schedule and validation, so only the named factor differs betwe
     --compress-power 1.0     no input compression;  --mask unbounded;  --no-freq-rnn  (dpcrn ablations)
     --w-asym 0               no asymmetric (leftover-noise) loss term
 
+Fine-tuning: --init-from loads weights only (new optimizer, schedule and epoch count). Use --select last with it
+when the goal is not SI-SDR (e.g. quieter pauses): the default best.pt rule would favour the least changed epoch.
+
 Run from the repository root:
     python -m src.train_v2 --epochs 60
     python -m src.train_v2 --resume checkpoints_v2/last.pt        # continue after an interruption
@@ -51,6 +54,10 @@ def parse_args():
     p.add_argument("--noisy-dir", type=Path, default=Path("data_16k/train/noisy"))
     p.add_argument("--checkpoint-dir", type=Path, default=Path("checkpoints_v2"))
     p.add_argument("--resume", type=Path, default=None)
+    p.add_argument("--init-from", type=Path, default=None,
+                   help="fine-tune: start from this checkpoint's weights with a fresh optimizer and schedule")
+    p.add_argument("--select", choices=["sisdr", "last"], default="sisdr",
+                   help="which epoch best.pt keeps: highest validation SI-SDR, or simply the last one")
     p.add_argument("--stop-after-minutes", type=float, default=None,
                    help="save and exit (code 3) before an epoch that would end past this budget; for time-limited GPUs")
 
@@ -169,6 +176,16 @@ def main():
     else:
         model_kwargs = dict(base_channels=args.v1_base_channels, rnn_hidden=args.v1_rnn_hidden)
     model = build_model(args.arch, **model_kwargs).to(device)
+    if args.init_from and not args.resume:
+        ck = torch.load(args.init_from, map_location=device, weights_only=False)
+        if ck["model_type"] != args.arch:
+            raise SystemExit(f"--init-from is a {ck['model_type']} checkpoint, but --arch is {args.arch}")
+        for k, v in ck["model_kwargs"].items():
+            v = list(v) if isinstance(v, tuple) else v
+            if model_kwargs[k] != v:
+                raise SystemExit(f"--init-from has {k}={v}, but this run uses {k}={model_kwargs[k]}")
+        model.load_state_dict(ck["model"])
+        print(f"Fine-tuning from {args.init_from} (epoch {ck['epoch']})")
     opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
     weights = LossWeights(args.w_spec, args.w_asym, args.w_mr, args.w_sisdr)
 
@@ -225,7 +242,7 @@ def main():
 
         val = validate(model, val_sets, device, amp_dtype)
         score = (val["const_sisdr"] + val["burst_sisdr"] + val["orig_sisdr"]) / 3
-        is_best = score > best
+        is_best = args.select == "last" or score > best
         best = max(best, score)
 
         ck = {
