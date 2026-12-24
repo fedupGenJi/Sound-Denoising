@@ -88,6 +88,9 @@ def parse_args():
     p.add_argument("--snr-max", type=float, default=15.0)
     p.add_argument("--gain-min", type=float, default=-10.0)
     p.add_argument("--gain-max", type=float, default=6.0)
+    p.add_argument("--p-reverb", type=float, default=0.0, help="probability of putting the speech in a random simulated room")
+    p.add_argument("--p-steady", type=float, default=0.0,
+                   help="probability that an unchanged noise track is replaced by synthetic hiss, fan or hum")
 
     p.add_argument("--w-spec", type=float, default=1.0)
     p.add_argument("--w-asym", type=float, default=1.0)
@@ -105,6 +108,7 @@ def parse_args():
 
     p.add_argument("--val-n", type=int, default=150, help="validation utterances per condition")
     p.add_argument("--val-snr", type=float, default=5.0)
+    p.add_argument("--val-room", action="store_true", help="also log validation in simulated rooms (not part of the best.pt score)")
     return p.parse_args()
 
 
@@ -153,7 +157,7 @@ def main():
         args.train_manifest, args.clean_dir, args.noisy_dir,
         segment_samples=args.segment_samples, p_original=args.p_original,
         p_nonstationary=args.p_nonstationary, snr_range=(args.snr_min, args.snr_max),
-        gain_range_db=(args.gain_min, args.gain_max),
+        gain_range_db=(args.gain_min, args.gain_max), p_reverb=args.p_reverb, p_steady=args.p_steady,
     )
     if args.max_train_samples:
         train_ds = Subset(train_ds, range(min(args.max_train_samples, len(train_ds))))
@@ -169,6 +173,9 @@ def main():
         "const": build_eval_set(val_ids, args.clean_dir, args.noisy_dir, "constant", args.val_snr, seed=7),
         "burst": build_eval_set(val_ids, args.clean_dir, args.noisy_dir, "burst", args.val_snr, seed=7),
     }
+    if args.val_room:
+        for key, cond in (("room_const", "room_constant"), ("room_burst", "room_burst"), ("room_quiet", "room_quiet")):
+            val_sets[key] = build_eval_set(val_ids, args.clean_dir, args.noisy_dir, cond, args.val_snr, seed=7)
 
     if args.arch == "dpcrn":
         model_kwargs = dict(channels=list(args.channels), rnn_hidden=args.rnn_hidden, num_dp_blocks=args.dp_blocks,
@@ -264,7 +271,9 @@ def main():
             w.writerow(row)
         print(f"Epoch {epoch:03d} | loss {train['loss']:.4f} | SI-SDR orig {val['orig_sisdr']:.2f} "
               f"const {val['const_sisdr']:.2f} burst {val['burst_sisdr']:.2f} | STOI burst {val['burst_stoi']:.3f} | "
-              f"pause NR burst {val['burst_nr_pause']:.1f} dB | {row['minutes']:.1f} min{'  *best*' if is_best else ''}",
+              f"pause NR burst {val['burst_nr_pause']:.1f} dB | "
+              + (f"room const {val['room_const_sisdr']:.2f} burst {val['room_burst_sisdr']:.2f} quiet {val['room_quiet_sisdr']:.2f} | " if args.val_room else "")
+              + f"{row['minutes']:.1f} min{'  *best*' if is_best else ''}",
               flush=True)
         last_epoch_min = row["minutes"]
     (args.checkpoint_dir / "DONE").write_text("ok")

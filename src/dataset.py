@@ -139,6 +139,7 @@ class VoiceBankDemandDataset(Dataset):
 import os
 
 from src.noise_aug import fit_length, make_nonstationary, mix_at_snr
+from src.room_aug import add_room, image_rirs, random_rir, steady_noise
 
 
 def read_pair(clean_dir: Path, noisy_dir: Path, uid: str) -> tuple[np.ndarray, np.ndarray]:
@@ -155,6 +156,11 @@ class DynamicMixDataset(Dataset):
     mixed with the noise track of another random utterance (noise = noisy - clean) at a random SNR.
     With prob `p_nonstationary` that noise is turned into bursts / level swings / clicks / a noise switch.
     A random gain is applied so the model does not depend on the recording level.
+
+    Phase B (both off by default, and then the random draws are the same as before they existed):
+    `p_reverb` puts the speech in a random simulated room; the target keeps the room, only the noise must go.
+    `p_steady` replaces the unchanged noise tracks (never the non-stationary ones) with synthetic hiss, fan or hum,
+    at SNRs up to 10 dB above snr_range, because faint steady noise under speech is what the model leaves behind.
     """
 
     def __init__(
@@ -168,6 +174,8 @@ class DynamicMixDataset(Dataset):
         p_nonstationary: float = 0.5,
         snr_range: tuple[float, float] = (-5.0, 15.0),
         gain_range_db: tuple[float, float] = (-10.0, 6.0),
+        p_reverb: float = 0.0,
+        p_steady: float = 0.0,
     ):
         self.utt_ids = load_ids(manifest_path)
         self.clean_dir, self.noisy_dir = Path(clean_dir), Path(noisy_dir)
@@ -177,6 +185,8 @@ class DynamicMixDataset(Dataset):
         self.p_nonstationary = p_nonstationary
         self.snr_range = snr_range
         self.gain_range_db = gain_range_db
+        self.p_reverb = p_reverb
+        self.p_steady = p_steady
         self._rng = None
         self._pid = None
 
@@ -206,17 +216,24 @@ class DynamicMixDataset(Dataset):
         rng = self.rng
         uid = self.utt_ids[idx]
         clean, noisy = read_pair(self.clean_dir, self.noisy_dir, uid)
+        if self.p_reverb > 0 and rng.random() < self.p_reverb:  # before cropping, so the crop keeps earlier echo
+            wet = add_room(clean, random_rir(self.sr, rng))
+            clean, noisy = wet, wet + (noisy - clean)
         clean, noisy = self._crop_pair(clean, noisy)
 
         if rng.random() >= self.p_original:
             other = self.utt_ids[int(rng.integers(0, len(self.utt_ids)))]
             noise = fit_length(self._noise_track(other), self.seg, rng)
+            snr_max = self.snr_range[1]
             if rng.random() < self.p_nonstationary:
                 second = None
                 if rng.random() < 0.5:
                     second = fit_length(self._noise_track(self.utt_ids[int(rng.integers(0, len(self.utt_ids)))]), self.seg, rng)
                 noise = make_nonstationary(noise, self.sr, rng, other=second)
-            noisy, _ = mix_at_snr(clean, noise, float(rng.uniform(*self.snr_range)))
+            elif self.p_steady > 0 and rng.random() < self.p_steady:
+                noise = steady_noise(self.seg, self.sr, rng)
+                snr_max += 10
+            noisy, _ = mix_at_snr(clean, noise, float(rng.uniform(self.snr_range[0], snr_max)))
 
         g = float(10 ** (rng.uniform(*self.gain_range_db) / 20))
         clean, noisy = clean * g, noisy * g
@@ -248,11 +265,22 @@ def build_eval_set(
       "burst"    - the same clean + the same noise track made non-stationary (bursts + clicks), at the same snr_db
     "constant" and "burst" share clean speech, noise recording and overall SNR, so the only difference
     between them is how the noise changes over time.
+    "room_constant" / "room_burst" are the same mixtures with the speech in a simulated room (image-source method,
+    not the training simulator); "room_quiet" has the room and no noise. The reference keeps the room.
     """
     items = []
     n_ids = len(ids)
+    room = condition.startswith("room_")
+    condition = condition.removeprefix("room_")
     for i, uid in enumerate(ids):
         clean, noisy = read_pair(clean_dir, noisy_dir, uid)
+        if room:
+            rirs = image_rirs(sample_rate)
+            clean = add_room(clean, rirs[i % len(rirs)])
+            clean = clean * min(1.0, 0.99 / (float(np.max(np.abs(clean))) + 1e-9))
+            if condition == "quiet":
+                items.append({"utt_id": uid, "clean": clean, "noisy": clean.copy()})
+                continue
         if condition == "original":
             items.append({"utt_id": uid, "clean": clean, "noisy": noisy})
             continue

@@ -401,7 +401,32 @@ On Kaggle, with the same dataset as before (no `--prev` needed):
 
 `!git clone -q https://github.com/fedupGenJi/Sound-Denoising.git /kaggle/working/Sound-Denoising && cd /kaggle/working/Sound-Denoising && python kaggle/run_on_kaggle.py --data /kaggle/input/<dataset> --groups finetune`
 
-The result is `eval/finetune.md`. Put the output's `runs/` and `eval/` into `kaggle_results/finetune/`; `python -m scripts.finetune_summary --runs-dir kaggle_results/finetune/runs --eval kaggle_results/finetune/eval` rebuilds the table.
+**Result: weight 10** (all tables: [`docs/results/finetune.md`](docs/results/finetune.md)). On the 824 test clips, against v2:
+
+| | v2 | Weight 10 | Weight 30 |
+| :--- | ---: | ---: | ---: |
+| Noise removed in pauses, original / steady 0 dB / ESC-50 0 dB (dB) | 19.6 / 28.6 / 17.1 | 20.1 / 29.6 / 19.3 | 22.1 / 32.1 / 21.5 |
+| SI-SDR, original / ESC-50 0 dB (dB) | 19.55 / 11.35 | 19.54 / 11.88 | 19.58 / 12.08 |
+| PESQ, original | 3.09 | 3.15 | 3.16 |
+| STOI, original | 0.953 | 0.953 | 0.952 |
+
+A modest gain. Weight 30 is quieter still but lost more STOI on the validation speakers than the rule allows. On our own two noisy recordings, weight 10 removes about 1.5 dB more in pauses, while DNSMOS overall drops by about 0.06.
+
+## Phase B: Rooms and Faint Steady Noise
+
+On `testaudio/const_noise.wav`, the noise that is still audible is not in the pauses but under the words (1–5 kHz), and no loss weight removes it. The model also changes voices recorded in a room: with no noise at all, its output matches VoiceBank speech at about 35 dB SI-SDR, the same speech in a small simulated room at 14 dB, and our own `clean.wav` at 12 dB. All training speech so far was dry studio speech. So the weight-10 model is fine-tuned with two additions (`src/room_aug.py`), in a 2x2 with one seed:
+
+- **Room echo:** half of the clips are placed in a random simulated room. The target keeps the room; only the noise has to go.
+- **Steady noise:** half of the unchanged noise tracks are replaced by synthetic hiss, fan or hum, at up to 25 dB SNR. The share of bursts stays the same.
+- **Runs:** control (neither), echo, steady, both. 10 epochs each, learning rate 2e-4, asymmetric loss weight 10, last epoch kept.
+- **Room test:** the test speech in 24 rooms made with a different simulator (image-source method) than the training rooms, with no noise, steady noise at 5 and 15 dB, and burst noise at 5 dB. The reference is the speech in the room.
+- **Choosing the run (fixed before training):** on the validation speakers, the highest SI-SDR in rooms with steady and burst noise, among the runs that lose at most 0.5 dB SI-SDR and 0.005 STOI on dry speech against the control. The test set is only reported.
+
+On Kaggle, add two inputs: the same dataset as before, and the output of the finetune notebook (these runs start from its `P_ft_asym10_s1`):
+
+`!git clone -q https://github.com/fedupGenJi/Sound-Denoising.git /kaggle/working/Sound-Denoising && cd /kaggle/working/Sound-Denoising && python kaggle/run_on_kaggle.py --data /kaggle/input --groups rooms`
+
+The result is `eval/room.md`.
 
 ## Goals
 

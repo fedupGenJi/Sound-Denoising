@@ -15,6 +15,9 @@ Phase B fine-tunes of v2 (quieter pauses; needs no --prev; about 1.5 h of traini
 
     !cd /kaggle/working/Sound-Denoising && python kaggle/run_on_kaggle.py --data /kaggle/input/<your-dataset> --groups finetune
 
+Phase B rooms and steady noise: as above with --groups rooms, and with the output of the finetune notebook added as a
+second input, because these runs start from its P_ft_asym10_s1 model. --data /kaggle/input searches both.
+
 Everything that matters is written to /kaggle/working/{runs,eval}: unfinished runs resume, finished ones are
 skipped, and evaluation results already computed are reused.
 """
@@ -52,7 +55,7 @@ def main():
     p.add_argument("--hours", type=float, default=11.3, help="session budget; Kaggle stops at 12 h")
     p.add_argument("--stage", choices=["all", "train", "eval"], default="all")
     p.add_argument("--eval-workers", type=int, default=4)
-    p.add_argument("--groups", nargs="+", default=["2x2", "capacity", "ablation"], help="experiment groups; finetune = Phase B")
+    p.add_argument("--groups", nargs="+", default=["2x2", "capacity", "ablation"], help="experiment groups; Phase B: finetune or rooms")
     a = p.parse_args()
     t0 = time.time()
 
@@ -69,6 +72,15 @@ def main():
         if src is not None and (src / "best.pt").exists() and not dst.exists():
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(src / "best.pt", dst)
+    rooms = a.groups == ["rooms"]
+    quiet = REPO / "checkpoints_v2q" / "best.pt"  # the weight-10 model
+    if rooms and not quiet.exists():
+        src = next((d / "best.pt" for n in ("checkpoints_v2q", "P_ft_asym10_s1") if (d := find(a.data, n)) and (d / "best.pt").exists()), None)
+        if src is None:
+            raise SystemExit(f"P_ft_asym10_s1/best.pt not found under {a.data}: add the finetune notebook's output as an input")
+        quiet.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(src, quiet)
+        print(f"starting model: {src}", flush=True)
     runs, ev = WORK / "runs", WORK / "eval"
     if a.prev:
         prev_runs = find(a.prev, "runs")
@@ -102,7 +114,7 @@ def main():
         print(f"\n{len(unfinished)} runs unfinished; evaluation waits for the next session. Output saved in {WORK}.")
         return
     finetune = a.groups == ["finetune"]
-    suites = ["standard", "conditions", "esc50"] + ([] if finetune else ["sweep"])
+    suites = ["standard", "conditions", "esc50"] + (["room"] if rooms else [] if finetune else ["sweep"])
     sweep = ["v1", "v2", "A_v1_static_s1", "D_dpcrn_dynamic_s1"]
     # Evaluation has its own budget: Kaggle kills the session at 12 h, and a killed session can lose its output.
     left_h = a.hours - (time.time() - t0) / 3600 - 0.25
@@ -110,14 +122,15 @@ def main():
         print(f"\nNot enough time left for evaluation; it starts in the next session. Output saved in {WORK}.")
         return
     code = sh([sys.executable, "-m", "scripts.evaluate", "--model", "v1=checkpoints/best.pt", "--model", "v2=checkpoints_v2/best.pt",
-               "--runs-dir", runs, "--suites", *suites, "--sweep-models", *sweep, "--out", ev, "--workers", str(a.eval_workers),
+               *(["--model", f"v2_quiet={quiet}"] if rooms else []), "--runs-dir", runs, "--suites", *suites, "--sweep-models", *sweep, "--out", ev, "--workers", str(a.eval_workers),
                "--deadline-hours", f"{left_h:.2f}"])
     if code != 0:
         print(f"\nEvaluation stopped (exit {code}); the next session (with --prev) continues it. Output saved in {WORK}.")
         return
-    if finetune:
-        sh([sys.executable, "-m", "scripts.finetune_summary", "--runs-dir", runs, "--eval", ev, "--out", ev / "finetune.md"])
-        print(f"\nDone. Summary: {ev / 'finetune.md'}")
+    if finetune or rooms:
+        kind = "room" if rooms else "finetune"
+        sh([sys.executable, "-m", f"scripts.{kind}_summary", "--runs-dir", runs, "--eval", ev, "--out", ev / f"{kind}.md"])
+        print(f"\nDone. Summary: {ev / f'{kind}.md'}")
         return
     sh([sys.executable, "-m", "scripts.evaluate", "--check-noisy", "--out", ev])
     sh([sys.executable, "-m", "scripts.paper_tables", "--eval", ev])

@@ -4,6 +4,8 @@ Suites (all from the VoiceBank-DEMAND test set: speakers and noise types unseen 
   standard    the original noisy test files, all 824: PESQ (wide-band), CSIG, CBAK, COVL, SSNR, STOI, SI-SDR
   conditions  steady and burst noise at 0 and 5 dB SNR, all 824: SI-SDR, STOI, PESQ, leftover noise in pauses
   esc50       real sudden sounds (ESC-50 events, scripts/build_esc50_set.py) at 0 and 5 dB SNR, all 824
+  room        the same speech in simulated rooms (reference = speech in the room): no noise, steady noise at 5 and 15 dB,
+              burst noise at 5 dB, all 824. Phase B; not in the default suites
   sweep       steady and burst noise at -5, 0, 5, 10, 15, 20 dB on the first --n-sweep utterances (--sweep-models only)
 
     python -m scripts.evaluate --model v1=checkpoints/best.pt --model v2=checkpoints_v2/best.pt --runs-dir runs \
@@ -93,6 +95,10 @@ def plan(args) -> list[tuple[str, str, callable, str, list[str] | None]]:
         for snr in (0.0, 5.0):
             for cond in ("constant", "burst"):
                 jobs.append(("conditions", f"{cond}@{snr:g}dB", mk(cond, snr, ids), "basic", None))
+    if "room" in args.suites:
+        jobs.append(("room", "room_quiet", mk("room_quiet", None, ids), "basic", None))
+        for cond, snr in (("room_constant", 5.0), ("room_constant", 15.0), ("room_burst", 5.0)):
+            jobs.append(("room", f"{cond}@{snr:g}dB", mk(cond, snr, ids), "basic", None))
     if "esc50" in args.suites:
         if (args.esc50_dir / "manifest.csv").exists():
             for snr in (0.0, 5.0):

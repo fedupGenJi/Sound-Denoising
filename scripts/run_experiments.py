@@ -65,6 +65,17 @@ for w in (1, 3, 10, 30):
     add(f"P_ft_asym{w}_s1", "finetune", f"v2 fine-tuned 8 epochs, asymmetric loss weight {w}" + (" (control)" if w == 1 else ""),
         ["--arch", "dpcrn", "--data", "dynamic", "--init-from", "checkpoints_v2/best.pt", "--select", "last",
          "--epochs", "8", "--lr", "2e-4", "--warmup-steps", "200", "--w-asym", str(w), "--seed", "1"])
+# Phase B: speech in rooms and faint steady noise. A 2x2 (echo x steady noise) of fine-tunes from the weight-10 model
+# above, which must be at checkpoints_v2q/best.pt. Neither = the control for the extra training.
+for name, desc, extra in [
+    ("control", "no new data (control)", []),
+    ("both", "room echo + steady noise", ["--p-reverb", "0.5", "--p-steady", "0.5"]),
+    ("echo", "room echo", ["--p-reverb", "0.5"]),
+    ("steady", "synthetic steady noise", ["--p-steady", "0.5"]),
+]:
+    add(f"Q_room_{name}_s1", "rooms", f"weight-10 model fine-tuned 10 epochs, {desc}",
+        ["--arch", "dpcrn", "--data", "dynamic", "--init-from", "checkpoints_v2q/best.pt", "--select", "last", "--val-room",
+         "--epochs", "10", "--lr", "2e-4", "--warmup-steps", "200", "--w-asym", "10", *extra, "--seed", "1"])
 PAPER_GROUPS = ["2x2", "capacity", "ablation"]
 
 PROFILES = {
@@ -83,7 +94,7 @@ def parse_args():
     p.add_argument("--gpus", nargs="+", default=["0"], help="one worker per listed GPU id")
     p.add_argument("--deadline-hours", type=float, default=None, help="stop starting/continuing runs after this many hours")
     p.add_argument("--only", nargs="+", default=None, help="run just these names (or prefixes)")
-    p.add_argument("--groups", nargs="+", default=None, choices=[*PAPER_GROUPS, "finetune"],
+    p.add_argument("--groups", nargs="+", default=None, choices=[*PAPER_GROUPS, "finetune", "rooms"],
                    help="default: the paper's groups (2x2, capacity, ablation)")
     p.add_argument("--epochs", type=int, default=EPOCHS)
     p.add_argument("--list", action="store_true")
