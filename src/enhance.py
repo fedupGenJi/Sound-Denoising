@@ -22,8 +22,10 @@ class Enhancer:
             y, _ = self.model(x)
         return y.float().squeeze(0).cpu().numpy()
 
-    def __call__(self, wav: np.ndarray, sr: int = 16000, chunk_s: float = 20.0, overlap_s: float = 1.0) -> np.ndarray:
-        """Whole file if shorter than chunk_s, else overlapping chunks joined with a linear crossfade."""
+    def __call__(self, wav: np.ndarray, sr: int = 16000, chunk_s: float = 20.0, overlap_s: float = 1.0,
+                 progress=None) -> np.ndarray:
+        """Whole file if shorter than chunk_s, else overlapping chunks joined with a linear crossfade.
+        progress, if given, is called with the finished share (0-1) after every chunk."""
         n = len(wav)
         if n == 0:
             return wav.astype(np.float32)
@@ -44,6 +46,8 @@ class Enhancer:
                 w[-ov:] = np.minimum(w[-ov:], np.linspace(1, 0, ov))
             out[start:end] += y * w
             weight[start:end] += w
+            if progress:
+                progress(end / n)
             if end == n:
                 break
         return (out / np.maximum(weight, 1e-8)).astype(np.float32)

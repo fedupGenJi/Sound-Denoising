@@ -22,6 +22,7 @@ def _noise_spectrum(X: np.ndarray, Y: np.ndarray, sr: int) -> np.ndarray | None:
     level = 10 * np.log10(np.sum(np.abs(Y) ** 2, axis=0) + 1e-14)
     pause = level <= np.percentile(level, 95) - 30
     pause = uniform_filter1d(pause.astype(float), 9) > 0.99  # keep clear of word edges
+    pause &= np.sum(np.abs(X) ** 2, axis=0) > 1e-10  # digital silence (e.g. sound that starts late in a video) is not noise
     if pause.sum() * HOP / sr < MIN_PAUSE_S:
         return None
     power = np.abs(X[:, pause]) ** 2

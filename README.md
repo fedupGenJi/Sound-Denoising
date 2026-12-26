@@ -449,6 +449,39 @@ On Kaggle, add two inputs: the same dataset as before, and the output of the fin
 
 On `const_noise.wav` it lowers the 1–5 kHz level in the quieter speech frames by about 7 dB, and we preferred the result by ear. It is off by default because it is a trade: on 15 mixtures from the validation speakers it cost 0.3–0.5 dB SI-SDR, and DNSMOS overall did not improve. It skips blocks whose noise is not steady, such as `nonconst_noise.wav`.
 
+## Web App
+
+A page where people add an audio or video file and get the cleaned version back. There is nothing to choose: the app picks the best clean-up for each file.
+
+**How it picks** (`src/auto.py`): there is no clean original to compare with, so two models are tried on up to a minute of the recording. The weight-10 model removes the most noise, but cuts into voices recorded in an echoey room; the echo model keeps them. Where the echo model keeps clearly more of the voice (over 0.3 dB), it is used. The second pass for steady noise runs only where the noise is loud enough to hear. SI-SDR (dB) with the reference known:
+
+| | Weight 10 | Echo | **Automatic** | Always right |
+| :--- | ---: | ---: | ---: | ---: |
+| Validation speakers, 72 mixtures (cut-off chosen here) | 10.79 | 18.86 | **18.86** | 18.90 |
+| Test speakers, 160 mixtures | 11.84 | 19.87 | **19.58** | |
+| ESC-50 at 0 dB, 103 clips | 12.46 | 10.48 | **11.84** | |
+| ESC-50 at 5 dB, 103 clips | 15.82 | 14.28 | **15.57** | |
+
+About two thirds of the mixtures in the first two rows are in simulated rooms, which favours the echo model. These figures are for the choice of model only, without the second pass. Choosing by DNSMOS was close to a coin flip (12.85 dB on the validation mixtures).
+
+**Run it on your own computer.** It needs [ffmpeg](https://ffmpeg.org/) and the two checkpoints (not in this repository):
+
+`python -m scripts.pack_webapp` (once, collects the models and makes the folder for hosting)
+
+`python -m webapp.server`, then open `http://127.0.0.1:8000`
+
+**Host it.** `deploy/` holds everything a host needs, including a Dockerfile (port 7860, or `$PORT`). It needs no graphics card: with two processor threads, a 2-minute recording took 23 seconds. It must run as a single instance behind the host's HTTPS proxy.
+
+| | Own computer | Hosted (`--public`) |
+| :--- | :--- | :--- |
+| Longest / largest file | 30 minutes / 2 GB | 10 minutes / 200 MB |
+| Files at a time per person | no real limit | 2 |
+| Files deleted | when starting over, or after 3 hours without use | when starting over, or after 30 minutes without use |
+
+- **Video:** the picture is copied unchanged and only the sound is replaced, in step with the picture.
+- **Stereo and loudness** are kept. The model works at 16 kHz, so nothing above 8 kHz survives: fine for speech, dull for music.
+- **Code:** `src/media.py` (reading and writing files), `src/auto.py` (choosing and cleaning), `webapp/server.py` (standard-library server, one file at a time), `webapp/static/` (the page).
+
 ## Goals
 
 - **Cleaner speech:** Suppress unwanted background noise while preserving natural vocal clarity and timbre.
@@ -457,8 +490,9 @@ On `const_noise.wav` it lowers the 1–5 kHz level in the quieter speech frames 
 
 ## Repository Structure
 
-- `src/` — Dataset loaders (`dataset.py`), v1 model and training (`model.py`, `train.py`), v2 model, losses and training (`model_v2.py`, `losses.py`, `train_v2.py`), noise augmentation (`noise_aug.py`), room echo and synthetic steady noise (`room_aug.py`), the optional steady-noise clean-up (`steady_cleanup.py`), metrics including Loizou's composite measures (`metrics.py`), DNSMOS (`dnsmos.py`), a model factory for all experiment variants (`models.py`), and a loader that runs any checkpoint (`enhance.py`).
-- `scripts/` — Data verification, resampling, manifest generation, CRM diagnostic scripts, custom audio inference (`denoise.py`), noise comparison plotting (`constvsnonconst_comparison.py`), v1 vs v2 benchmark (`compare_models.py`), v1 vs v2 figures (`plot_comparison.py`, `plot_training_v2.py`, `plot_burst_failure.py`), real-recording comparison (`compare_testaudio.py`; all 20 models: `compare_testaudio_runs.py`), architecture figure (`plot_architecture.py`), crash-tolerant training (`train_until_done.py`), and the paper pipeline: experiment queue (`run_experiments.py`), evaluation (`evaluate.py`), tables and statistics (`paper_tables.py`), ESC-50 test set (`build_esc50_set.py`), DNSMOS (`dnsmos_score.py`), efficiency (`efficiency.py`), listening test (`make_listening_test.py`, `analyze_listening.py`) and Kaggle packing (`pack_for_kaggle.py`).
+- `src/` — Dataset loaders (`dataset.py`), v1 model and training (`model.py`, `train.py`), v2 model, losses and training (`model_v2.py`, `losses.py`, `train_v2.py`), noise augmentation (`noise_aug.py`), room echo and synthetic steady noise (`room_aug.py`), the optional steady-noise clean-up (`steady_cleanup.py`), audio and video files (`media.py`), automatic choice of the clean-up (`auto.py`), metrics including Loizou's composite measures (`metrics.py`), DNSMOS (`dnsmos.py`), a model factory for all experiment variants (`models.py`), and a loader that runs any checkpoint (`enhance.py`).
+- `webapp/` — The web app: server (`server.py`), page (`static/`) and hosting files (`Dockerfile`, `requirements.txt`).
+- `scripts/` — Data verification, resampling, manifest generation, CRM diagnostic scripts, custom audio inference (`denoise.py`), noise comparison plotting (`constvsnonconst_comparison.py`), v1 vs v2 benchmark (`compare_models.py`), v1 vs v2 figures (`plot_comparison.py`, `plot_training_v2.py`, `plot_burst_failure.py`), real-recording comparison (`compare_testaudio.py`; all 20 models: `compare_testaudio_runs.py`), architecture figure (`plot_architecture.py`), crash-tolerant training (`train_until_done.py`), and the paper pipeline: experiment queue (`run_experiments.py`), evaluation (`evaluate.py`), tables and statistics (`paper_tables.py`), ESC-50 test set (`build_esc50_set.py`), DNSMOS (`dnsmos_score.py`), efficiency (`efficiency.py`), listening test (`make_listening_test.py`, `analyze_listening.py`), web app packing (`pack_webapp.py`) and Kaggle packing (`pack_for_kaggle.py`).
 - `kaggle/` — `run_on_kaggle.py`, the one-command Kaggle session (setup, training queue, evaluation).
 - `docs/` — Workflow review and improvement report (`denoising_workflow_report.pdf`) and the v1 vs v2 report (`v1_vs_v2_report.pdf`).
 - `data/manifests/` — Tracked utterance split lists (`train_ids.txt`, `val_ids.txt` and `test_ids.txt`).

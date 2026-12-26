@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Add an audio or video file and get it back with the background noise turned down.">
+<meta name="theme-color" content="#211039">
+<title>Voice cleaner</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23211039'/%3E%3Cg fill='%23ff9166'%3E%3Crect x='7' y='12' width='4' height='8' rx='2'/%3E%3Crect x='14' y='6' width='4' height='20' rx='2'/%3E%3Crect x='21' y='10' width='4' height='12' rx='2'/%3E%3C/g%3E%3C/svg%3E">
+<link rel="stylesheet" href="/app.css">
+</head>
+<body data-state="empty">
+<main class="tool">
+  <nav class="bar" aria-label="Page">
+    <p class="brand"><svg viewBox="0 0 18 20" aria-hidden="true"><rect x="0" y="6" width="4" height="8" rx="2"/><rect x="7" y="0" width="4" height="20" rx="2"/><rect x="14" y="4" width="4" height="12" rx="2"/></svg>Voice cleaner</p>
+    <a href="#how">How it works</a>
+    <a href="#team">Team</a>
+  </nav>
+
+  <div class="opening">
+    <h1 id="title" tabindex="-1">Clear the noise off a voice recording</h1>
+    <section class="panel" data-for="empty failed">
+      <p class="error" id="error" role="alert"></p>
+      <p class="lead">Add an audio or video file. You get it back with the voice kept and the background turned down.</p>
+      <input type="file" id="file" class="hidden" accept="audio/*,video/*,.mkv,.flac,.m4a,.opus">
+      <p class="pick"><label class="button" for="file">Choose a file</label> <span class="or">or drop it anywhere here</span></p>
+    </section>
+    <section class="panel" data-for="working">
+      <p class="percent" id="percent" aria-hidden="true"></p>
+      <p id="status" role="status"></p>
+      <button class="plain" id="cancel" type="button">Cancel</button>
+    </section>
+  </div>
+
+  <div class="stage">
+    <video id="picture" muted playsinline hidden></video>
+    <div class="print" id="print">
+      <canvas id="noisy" aria-hidden="true"></canvas>
+      <canvas id="cleaned" aria-hidden="true"></canvas>
+      <div class="edge" aria-hidden="true"></div>
+      <p class="side before" aria-hidden="true">Before</p>
+      <p class="side after" aria-hidden="true">After</p>
+      <input class="compare" id="compare" type="range" min="0" max="100" value="50" aria-label="Compare the example before and after cleaning">
+      <div class="seek" id="seek" role="slider" tabindex="0" aria-label="Position in the recording" aria-valuemin="0" hidden></div>
+      <div class="head" id="head" aria-hidden="true" hidden></div>
+    </div>
+  </div>
+
+  <section class="below" data-for="empty failed">
+    <p class="note">This is a real clip. Drag across it: the haze is noise, the bright strokes are the voice.</p>
+    <p class="note" id="limits"></p>
+  </section>
+
+  <section class="below" data-for="done">
+    <div class="listen">
+      <button class="button" id="play" type="button">Play</button>
+      <fieldset class="versions">
+        <legend class="hidden">Listen to</legend>
+        <label><input type="radio" name="version" value="original"><span>Original</span></label>
+        <label><input type="radio" name="version" value="clean" checked><span>Cleaned</span></label>
+      </fieldset>
+      <p class="time"><span id="now">0:00</span> of <span id="length">0:00</span></p>
+      <p class="note" id="result"></p>
+    </div>
+    <div class="save">
+      <a class="button" id="saveMain" download></a>
+      <a class="plain" id="saveOther" download></a>
+      <button class="plain" id="again" type="button">Clean another file</button>
+    </div>
+  </section>
+  <p class="drop" aria-hidden="true">Drop the file to clean it</p>
+</main>
+
+<section class="how" id="how">
+  <h2>How it removes noise</h2>
+  <ol>
+    <li><canvas data-step="noisy" aria-hidden="true"></canvas>
+      <h3>Turn sound into a picture</h3>
+      <p>Time runs across and pitch runs up, so voice and noise leave different shapes.</p></li>
+    <li><canvas data-step="split" aria-hidden="true"></canvas>
+      <h3>Tell voice from noise</h3>
+      <p>A neural network, trained on thousands of noisy clips, marks what is voice (orange) and what is noise (blue).</p></li>
+    <li><canvas data-step="clean" aria-hidden="true"></canvas>
+      <h3>Rebuild the voice</h3>
+      <p>The noise is turned down and the picture becomes sound again.</p></li>
+  </ol>
+  <p class="aside">Two networks try every file, one of them made for echoey rooms. You get the better result. It is made for speech, so music will sound duller.</p>
+</section>
+
+<footer class="team" id="team">
+  <h2>Made by</h2>
+  <ul>
+    <li>Rujan Dhamala</li>
+    <li>Aarju Taujale</li>
+    <li>Aakash Thakur</li>
+  </ul>
+  <p>Department of Computer Science and Engineering, Kathmandu University, Nepal</p>
+</footer>
+
+<audio id="a-original" preload="auto"></audio>
+<audio id="a-clean" preload="auto"></audio>
+<script src="/app.js"></script>
+</body>
+</html>
