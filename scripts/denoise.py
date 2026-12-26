@@ -7,6 +7,7 @@ import torch.nn.functional as F
 
 from src.enhance import load_enhancer
 from src.model import CompactNonCausalCRNUNet
+from src.steady_cleanup import steady_cleanup
 
 
 def to_mono_16k(wav: np.ndarray, sr: int, target_sr: int = 16000) -> np.ndarray:
@@ -139,6 +140,8 @@ def parse_args():
     parser.add_argument("--base-channels", type=int, default=16)
     parser.add_argument("--rnn-hidden", type=int, default=64)
     parser.add_argument("--chunk-seconds", type=float, default=20.0, help="Chunk length for long files; chunks overlap by 1 s and are crossfaded")
+    parser.add_argument("--steady-cleanup", action="store_true",
+                        help="second pass against steady noise (fan, hiss, hum) left under the words; costs a little voice quality")
     parser.add_argument("--keep-orig-sr", action="store_true", help="Resample output back to original input sample rate")
     return parser.parse_args()
 
@@ -166,6 +169,10 @@ def main():
         wav_16k = to_mono_16k(wav, orig_sr, target_sr=16000)
         chunk = args.chunk_seconds if args.chunk_seconds and args.chunk_seconds > 0 else 1e9
         denoised_16k = enhancer(wav_16k.astype(np.float32), chunk_s=chunk)
+        if args.steady_cleanup:
+            denoised_16k, share = steady_cleanup(wav_16k, denoised_16k)
+            print(f"{src_file.name}: steady clean-up applied to {share:.0%} of the recording"
+                  + (" (no steady noise or too few pauses in the rest)" if share < 0.99 else ""))
         peak = float(np.max(np.abs(denoised_16k))) if len(denoised_16k) else 0.0
         if peak > 1.0:
             denoised_16k = denoised_16k / peak * 0.99

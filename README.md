@@ -414,7 +414,7 @@ A modest gain. Weight 30 is quieter still but lost more STOI on the validation s
 
 ## Phase B: Rooms and Faint Steady Noise
 
-On `testaudio/const_noise.wav`, the noise that is still audible is not in the pauses but under the words (1–5 kHz), and no loss weight removes it. The model also changes voices recorded in a room: with no noise at all, its output matches VoiceBank speech at about 35 dB SI-SDR, the same speech in a small simulated room at 14 dB, and our own `clean.wav` at 12 dB. All training speech so far was dry studio speech. So the weight-10 model is fine-tuned with two additions (`src/room_aug.py`), in a 2x2 with one seed:
+On `testaudio/const_noise.wav`, the noise that is still audible is not in the pauses but under the words (1–5 kHz), and no loss weight removes it. The model also changes speech in echoey rooms: with no noise at all, its output matches VoiceBank speech at about 35 dB SI-SDR, but the same speech in a small simulated room at only 14 dB. All training speech so far was dry studio speech. So the weight-10 model is fine-tuned with two additions (`src/room_aug.py`), in a 2x2 with one seed:
 
 - **Room echo:** half of the clips are placed in a random simulated room. The target keeps the room; only the noise has to go.
 - **Steady noise:** half of the unchanged noise tracks are replaced by synthetic hiss, fan or hum, at up to 25 dB SNR. The share of bursts stays the same.
@@ -426,7 +426,28 @@ On Kaggle, add two inputs: the same dataset as before, and the output of the fin
 
 `!git clone -q https://github.com/fedupGenJi/Sound-Denoising.git /kaggle/working/Sound-Denoising && cd /kaggle/working/Sound-Denoising && python kaggle/run_on_kaggle.py --data /kaggle/input --groups rooms`
 
-The result is `eval/room.md`.
+**Result: echo** wins by the rule (all tables: [`docs/results/room.md`](docs/results/room.md)), but it is not a clear improvement on real recordings:
+
+| | Weight 10 | Echo |
+| :--- | ---: | ---: |
+| Test speech in rooms, steady / burst noise at 5 dB: SI-SDR (dB) | 5.15 / 5.52 | 18.47 / 18.84 |
+| Dry test speech, original noise: SI-SDR (dB) / PESQ | 19.54 / 3.15 | 19.48 / 3.14 |
+| ESC-50 at 0 dB: SI-SDR (dB) | 11.88 | 10.36 |
+| `const_noise.wav`: noise removed in pauses (dB) / DNSMOS overall | 20.9 / 2.94 | 13.8 / 3.08 |
+| `nonconst_noise.wav`: noise removed in pauses (dB) / DNSMOS overall | 25.3 / 2.96 | 11.3 / 2.98 |
+
+- Synthetic steady noise in training made almost no difference, and no run lowers the hiss under the words of `const_noise.wav`. Between 1 and 4 kHz the voice in that recording is only about 3 dB above the noise.
+- **Limitation:** training and test put the echo on the speech only, not on the noise. With both in a room (40 test clips, 5 dB SNR), the gain over weight 10 shrinks from about 14 dB to 7–8 dB. A corrected run should put the noise in the room too.
+- `clean.wav` is not evidence of a room problem: most of what the models change in it is background rumble below 120 Hz, which is as loud in the pauses as in the speech.
+- **Weight 10 stays the default for now**, because it removes more noise on our real recordings.
+
+### Optional Clean-Up for Steady Noise
+
+`src/steady_cleanup.py` is a second pass without training. It measures the spectrum of steady noise in the pauses of the recording and turns down the parts of the model's output that do not stand out from it. Use it with `--steady-cleanup`:
+
+`python -m scripts.denoise --input noisy.wav --output clean.wav --checkpoint <checkpoint> --steady-cleanup`
+
+On `const_noise.wav` it lowers the 1–5 kHz level in the quieter speech frames by about 7 dB, and we preferred the result by ear. It is off by default because it is a trade: on 15 mixtures from the validation speakers it cost 0.3–0.5 dB SI-SDR, and DNSMOS overall did not improve. It skips blocks whose noise is not steady, such as `nonconst_noise.wav`.
 
 ## Goals
 
@@ -436,7 +457,7 @@ The result is `eval/room.md`.
 
 ## Repository Structure
 
-- `src/` — Dataset loaders (`dataset.py`), v1 model and training (`model.py`, `train.py`), v2 model, losses and training (`model_v2.py`, `losses.py`, `train_v2.py`), noise augmentation (`noise_aug.py`), metrics including Loizou's composite measures (`metrics.py`), DNSMOS (`dnsmos.py`), a model factory for all experiment variants (`models.py`), and a loader that runs any checkpoint (`enhance.py`).
+- `src/` — Dataset loaders (`dataset.py`), v1 model and training (`model.py`, `train.py`), v2 model, losses and training (`model_v2.py`, `losses.py`, `train_v2.py`), noise augmentation (`noise_aug.py`), room echo and synthetic steady noise (`room_aug.py`), the optional steady-noise clean-up (`steady_cleanup.py`), metrics including Loizou's composite measures (`metrics.py`), DNSMOS (`dnsmos.py`), a model factory for all experiment variants (`models.py`), and a loader that runs any checkpoint (`enhance.py`).
 - `scripts/` — Data verification, resampling, manifest generation, CRM diagnostic scripts, custom audio inference (`denoise.py`), noise comparison plotting (`constvsnonconst_comparison.py`), v1 vs v2 benchmark (`compare_models.py`), v1 vs v2 figures (`plot_comparison.py`, `plot_training_v2.py`, `plot_burst_failure.py`), real-recording comparison (`compare_testaudio.py`; all 20 models: `compare_testaudio_runs.py`), architecture figure (`plot_architecture.py`), crash-tolerant training (`train_until_done.py`), and the paper pipeline: experiment queue (`run_experiments.py`), evaluation (`evaluate.py`), tables and statistics (`paper_tables.py`), ESC-50 test set (`build_esc50_set.py`), DNSMOS (`dnsmos_score.py`), efficiency (`efficiency.py`), listening test (`make_listening_test.py`, `analyze_listening.py`) and Kaggle packing (`pack_for_kaggle.py`).
 - `kaggle/` — `run_on_kaggle.py`, the one-command Kaggle session (setup, training queue, evaluation).
 - `docs/` — Workflow review and improvement report (`denoising_workflow_report.pdf`) and the v1 vs v2 report (`v1_vs_v2_report.pdf`).
