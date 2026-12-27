@@ -1,0 +1,50 @@
+name: Web app build
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "webapp/**"
+      - "src/**"
+      - "scripts/pack_webapp.py"
+      - "scripts/test_webapp.py"
+      - ".github/workflows/webapp.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: webapp-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Collect the files for hosting
+        run: python3 -m scripts.pack_webapp --keep-models
+      - name: Build
+        run: docker build --platform linux/amd64 -t puremic deploy
+      - name: Install test tools
+        run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends ffmpeg espeak-ng
+      - name: Check that every layer is intact
+        run: |
+          docker save puremic -o "$RUNNER_TEMP/puremic.tar"
+          python3 -m scripts.test_webapp --image "$RUNNER_TEMP/puremic.tar"
+      - name: Start it with the host's limits
+        run: |
+          docker run -d --name puremic --cpus 2 --memory 4g --memory-swap 4g -p 7860:7860 puremic
+          for i in $(seq 60); do curl -sf http://127.0.0.1:7860/limits.json && exit 0; sleep 1; done
+          docker logs puremic; exit 1
+      - name: Clean test recordings
+        run: |
+          espeak-ng -s 140 -w "$RUNNER_TEMP/voice.wav" "The birch canoe slid on the smooth planks. Glue the sheet to the dark blue background. It is easy to tell the depth of a well. These days a chicken leg is a rare dish. Rice is often served in round bowls."
+          python3 -m scripts.test_webapp --url http://127.0.0.1:7860 --voice "$RUNNER_TEMP/voice.wav" --longest
+      - name: Memory and log
+        if: always()
+        run: |
+          echo "highest memory: $(( $(docker exec puremic cat /sys/fs/cgroup/memory.peak) / 1048576 )) MB of 4096"
+          docker logs puremic

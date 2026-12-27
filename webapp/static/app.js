@@ -52,7 +52,7 @@ function reset(state = "empty", error = "") {
   $("picture").hidden = true; $("picture").removeAttribute("src"); $("picture").load();
   $("file").value = ""; $("error").textContent = error;
   $("title").textContent = START; $("compare").value = 50;
-  document.title = "Voice cleaner";
+  document.title = "Puremic";
   setState(state); wipe(.5); showExample();
 }
 function working(text, share = null, shown = share) {

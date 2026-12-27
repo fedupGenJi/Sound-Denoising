@@ -17,6 +17,7 @@ dist/
 *.flac
 *.mp3
 *.pt
+!webapp/models/*.pt
 *.pth
 *.ckpt
 *.onnx
