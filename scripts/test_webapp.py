@@ -68,10 +68,10 @@ def check_image(path: Path) -> None:
 # ---- the running app
 class Site:
     def __init__(self, url: str):
-        self.host = urlsplit(url).netloc
+        self.secure, self.host = urlsplit(url).scheme == "https", urlsplit(url).netloc
 
     def ask(self, method: str, path: str, body=None, headers=None):
-        c = http.client.HTTPConnection(self.host, timeout=120)
+        c = (http.client.HTTPSConnection if self.secure else http.client.HTTPConnection)(self.host, timeout=120)
         c.request(method, path, body, headers or {})
         r = c.getresponse()
         data = r.read()
@@ -159,7 +159,8 @@ def check_app(url: str, voice: Path, longest: bool) -> None:
             if status == 201:
                 site.ask("DELETE", f"/jobs/{job['id']}")
     check(site.ask("POST", "/jobs", b"x", {"Origin": "https://evil.example"})[0] == 403, "other websites are refused")
-    check(site.ask("GET", "/", None, {"Host": "a.example", "Origin": "https://a.example"})[0] == 200, "works behind the host's proxy")
+    host = site.host if site.secure else "a.example"  # a real host only answers to its own name
+    check(site.ask("GET", "/", None, {"Host": host, "Origin": f"https://{host}"})[0] == 200, "works behind the host's proxy")
 
 
 def main():
