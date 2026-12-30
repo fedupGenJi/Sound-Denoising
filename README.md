@@ -441,7 +441,7 @@ On Kaggle, add two inputs: the same dataset as before, and the output of the fin
 - Synthetic steady noise in training made almost no difference, and no run lowers the hiss under the words of `const_noise.wav`. Between 1 and 4 kHz the voice in that recording is only about 3 dB above the noise.
 - **Limitation:** training and test put the echo on the speech only, not on the noise. With both in a room (40 test clips, 5 dB SNR), the gain over weight 10 shrinks from about 14 dB to 7–8 dB. A corrected run should put the noise in the room too.
 - `clean.wav` is not evidence of a room problem: most of what the models change in it is background rumble below 120 Hz, which is as loud in the pauses as in the speech.
-- **Weight 10 stays the default for now**, because it removes more noise on our real recordings.
+- **Which one is used:** weight 10 is the one to pass to `scripts/denoise.py`, because it removes more noise on our real recordings. The web app chooses between the two for each file (see [Web App](#web-app)).
 
 ### Optional Clean-Up for Steady Noise
 
@@ -454,6 +454,19 @@ On `const_noise.wav` it lowers the 1–5 kHz level in the quieter speech frames 
 ## Web App
 
 A page where people add an audio or video file and get the cleaned version back. There is nothing to choose: the app picks the best clean-up for each file.
+
+**The two models.** Both are v2 (`DPCRN`, 711,618 parameters), fine-tuned as described above. Test set, 824 clips, each model on its own; higher is better in every row:
+
+| | Noisy input | Standard (weight 10) | Room (echo) |
+| :--- | ---: | ---: | ---: |
+| PESQ, original noise | 1.97 | **3.15** | 3.14 |
+| STOI, original noise | 0.921 | **0.953** | 0.952 |
+| SI-SDR, original noise (dB) | 8.45 | **19.54** | 19.48 |
+| Noise removed in pauses, original noise (dB) | 0.0 | 20.1 | **20.4** |
+| SI-SDR, everyday sounds (ESC-50) at 0 dB (dB) | 0.03 | **11.88** | 10.36 |
+| SI-SDR, echoey room with steady noise at 5 dB (dB) | 5.00 | 5.15 | **18.47** |
+
+The room row flatters the room model: only the voice had echo in that test. With echo on the noise too, its lead shrinks from about 14 dB to 7–8 dB. The complete app, with its second pass for steady noise, has not been scored on the test set. All conditions: [`docs/results/room.md`](docs/results/room.md).
 
 **How it picks** (`src/auto.py`): there is no clean original to compare with, so two models are tried on up to a minute of the recording. The weight-10 model removes the most noise, but cuts into voices recorded in an echoey room; the echo model keeps them. Where the echo model keeps clearly more of the voice (over 0.3 dB), it is used. The second pass for steady noise runs only where the noise is loud enough to hear. SI-SDR (dB) with the reference known:
 
