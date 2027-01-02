@@ -1,6 +1,6 @@
 # Speech Enhancement Project
 
-**Try it: [Puremic](https://puremic.gentleplant-b4a6977f.eastasia.azurecontainerapps.io)**. Add an audio or video file and get it back with the background noise turned down. The first visit can take about half a minute while the site starts.
+**Try it: [Puremic](https://puremic.aakash-thakur.com.np)**. Add an audio or video file and get it back with the background noise turned down. The first visit can take about half a minute while the site starts.
 
 A collaborative deep learning project focused on removing background noise from speech recordings so spoken audio is clearer and easier to understand.
 
